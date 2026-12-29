@@ -15,12 +15,14 @@ const tracks = [
 let track = 0
 let timeout, tick, lastSecond = 0, clockEnd = 0, remaining = 1500
 let visible = false
+let pointerInside = false
 const on = button => button.getAttribute('aria-pressed') === 'true'
 const toggle = button => button.setAttribute('aria-pressed', String(!on(button)))
 const time = n => [Math.floor(n / 60), n % 60].map(v => String(v).padStart(2,'0')).join(':')
 
 function expand(open) {
   clearTimeout(timeout)
+  if (!open) pointerInside = false
   island.dataset.open = String(open)
   panel.inert = !open
   compact.inert = open
@@ -34,10 +36,20 @@ function collapse() {
 }
 expand(true)
 island.addEventListener('pointerenter', e => {
-  if (e.pointerType !== 'touch' && !e.buttons) expand(true)
+  if (e.pointerType !== 'touch' && !e.buttons && panel.inert) {
+    expand(true)
+    pointerInside = true
+  }
 })
+// Scrolling to #demo can move the panel past a stationary cursor. Only arm
+// automatic collapse after the pointer actually interacts with the panel.
+island.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'touch' && (e.movementX || e.movementY)) pointerInside = true
+})
+island.addEventListener('pointerdown', e => { pointerInside = e.pointerType !== 'touch' })
 island.addEventListener('pointerleave', e => {
-  if (e.pointerType === 'touch' || e.buttons) return
+  if (!pointerInside || e.pointerType === 'touch' || e.buttons) return
+  pointerInside = false
   timeout = setTimeout(() => {
     if (!on(pin) && !island.matches(':hover') && !panel.querySelector(':focus-visible')) expand(false)
   }, 520)
@@ -64,6 +76,7 @@ document.querySelectorAll('.task').forEach(button => {
   button.onclick = () => toggle(button)
 })
 $('.secondary').onclick = () => {
+  pointerInside = false
   expand(true)
   if (!reduce.matches) {
     island.animate([{transform:'translateX(-50%) scale(.94)'},{transform:'translateX(-50%) scale(1)'}],
