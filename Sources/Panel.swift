@@ -98,6 +98,11 @@ final class IslandPanel: NSPanel {
     var onDesktop: Bool { isVisible && isOnActiveSpace }
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, firstResponder is NSTextView { island?.textKeyPressed() }
+        // AppKit may finish an entire text-selection drag inside sendEvent.
+        defer {
+            if event.type == .leftMouseDown || event.type == .leftMouseUp { island?.checkLeave() }
+        }
         if event.type == .scrollWheel, let island, island.expanded, let board = island.dashboard {
             let point = board.convert(event.locationInWindow, from: nil)
             let eligible = board.search == nil && event.hasPreciseScrollingDeltas && event.momentumPhase.isEmpty &&
@@ -108,6 +113,11 @@ final class IslandPanel: NSPanel {
                 board.show(target)
                 return
             }
+        }
+        if event.type == .keyDown, event.keyCode == 53, let board = island?.dashboard,
+           board.search == nil, let options = board.options {
+            if options.showingSources { options.select(.lyrics) } else { board.closeOptions() }
+            return
         }
         if event.type == .keyDown, let board = island?.dashboard, board.holdingResult, event.keyCode == 53 {
             board.holdingResult = false

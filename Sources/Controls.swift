@@ -46,31 +46,11 @@ final class PlaybackControls: Canvas {
     }
 }
 
-/// A tabletop mirror. Both states share the same rim, reflection and stand.
-final class MirrorButton: ActionButton {
-    private static let outline = glyph(lit: false)
-    private static let illuminated = glyph(lit: true)
-
-    init() {
-        super.init("镜子")
-        update(active: false)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(active: Bool) {
-        let hint = active ? "关闭镜子" : "镜子"
-        toolTip = hint
-        setAccessibilityLabel(hint)
-        setAccessibilitySelected(active)
-        iconOpacity = active ? 1 : 0.66
-        image = active ? Self.illuminated : Self.outline
-    }
-
-    private static func glyph(lit: Bool) -> NSImage {
-        NSImage(size: CGSize(width: 16, height: 18), flipped: true) { _ in
+/// The system tints the tabletop mirror for the current menu appearance.
+enum MirrorIcon {
+    static let menu: NSImage = {
+        let image = NSImage(size: CGSize(width: 16, height: 18), flipped: true) { _ in
             let rim = NSBezierPath(ovalIn: CGRect(x: 2.5, y: 1.5, width: 11, height: 11))
-            NSColor.mainInk.withAlphaComponent(lit ? 0.94 : 0.09).setFill()
-            rim.fill()
             rim.move(to: CGPoint(x: 8, y: 12.5))
             rim.line(to: CGPoint(x: 8, y: 16))
             rim.move(to: CGPoint(x: 4.8, y: 16))
@@ -87,11 +67,12 @@ final class MirrorButton: ActionButton {
             glint.line(to: CGPoint(x: 10, y: 7.2))
             glint.lineCapStyle = .round
             glint.lineWidth = 1.1
-            (lit ? NSColor.ink(0x292929) : NSColor.mainInk).setStroke()
             glint.stroke()
             return true
         }
-    }
+        image.isTemplate = true
+        return image
+    }()
 }
 
 /// The outline and its fill turn together, leaving the hit area and highlight stationary.

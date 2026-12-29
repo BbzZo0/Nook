@@ -243,7 +243,9 @@ final class Island: NSObject {
     }
     private var menuActive = false
     private var pendingHover: DispatchWorkItem?
-    private var pendingLeave: DispatchWorkItem?
+    private var leaveTimer: Timer?
+    private var keyboardOpening = false
+    private var lastKeystroke: TimeInterval = 0
     private var shrink: DispatchWorkItem?
     private var dismissNotice: DispatchWorkItem?
     private var downloadExpiry: DispatchWorkItem?
@@ -358,7 +360,7 @@ final class Island: NSObject {
         if let line = dashboard?.lyric { store.lyrics.close(line) }
         dashboard?.progress.active = false
         pendingHover?.cancel()
-        pendingLeave?.cancel()
+        stopLeaveChecks()
         shrink?.cancel()
         dismissNotice?.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -390,6 +392,8 @@ final class Island: NSObject {
     }
 
     @objc private func resigned() {
+        keyboardOpening = false
+        lastKeystroke = 0
         dashboard?.holdingResult = false
         dashboard?.endSearch(restoreFocus: false)
         dashboard?.entry.updateHint(focused: false)
@@ -397,10 +401,11 @@ final class Island: NSObject {
     }
 
     func entered() {
+        keyboardOpening = false
         dashboard?.holdingResult = false
-        pendingLeave?.cancel()
         pendingHover?.cancel()
-        guard !expanded, !closed, panel.onDesktop, !surface.hasDownload, !draggingOut else { return }
+        if expanded { checkLeave(); return }
+        guard !closed, panel.onDesktop, !surface.hasDownload, !draggingOut else { return }
         let intent = HoverIntent(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime)
         let delay = surface.hasMeeting ? 0.45 : (store.smartHover ? 0.055 : 0.09)
         sampleHover(intent, after: delay)
@@ -424,6 +429,8 @@ final class Island: NSObject {
     }
 
     func exited() {
+        keyboardOpening = false
+        dashboard?.holdingResult = false
         pendingHover?.cancel()
         pendingHover = nil
         checkLeave()
@@ -435,27 +442,49 @@ final class Island: NSObject {
         return p.x >= rect.minX && p.x <= rect.maxX && p.y >= rect.minY && p.y <= rect.maxY
     }
 
+    func textKeyPressed() { lastKeystroke = ProcessInfo.processInfo.systemUptime }
+
+    private func stopLeaveChecks() {
+        leaveTimer?.invalidate()
+        leaveTimer = nil
+    }
+
+    // Field editors can consume mouseExited during click tracking. Reuse one
+    // low-frequency check while expanded and unpinned, even after a blocked exit.
     func checkLeave() {
-        pendingLeave?.cancel()
-        guard expanded, !closed, !pinned else { return }
-        let job = DispatchWorkItem { [weak self] in
-            guard let self, !self.containsPointer(true), !self.pinned, !self.menuActive,
-                  !self.dropping, !self.draggingOut, self.dashboard?.progress.isScrubbing != true,
-                  self.dashboard?.mirror?.waitingForAccess != true,
-                  !(self.dashboard?.page == .agenda && self.store.agenda.state == .requesting),
-                  !(self.dashboard?.editingAgenda == true && (self.dashboard?.agendaEditor?.choosing == true ||
-                                                             self.dashboard?.agendaEditor?.saving == true)),
-                  !(self.panel.isKeyWindow && (self.dashboard?.typing == true || self.dashboard?.holdingResult == true))
-            else { return }
-            self.collapse()
+        guard expanded, !closed, !pinned else { stopLeaveChecks(); return }
+        if leaveTimer == nil {
+            let timer = Timer(timeInterval: 0.65, repeats: true) { [weak self] _ in self?.checkPointer() }
+            timer.tolerance = 0.06
+            leaveTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         }
-        pendingLeave = job
-        DispatchQueue.main.asyncAfter(deadline: .now()+0.32, execute: job)
+        leaveTimer?.fireDate = Date().addingTimeInterval(0.32)
+    }
+
+    private func checkPointer() {
+        guard expanded, !closed, !pinned else { stopLeaveChecks(); return }
+        if containsPointer(true) {
+            keyboardOpening = false
+            dashboard?.holdingResult = false
+            return
+        }
+        guard !menuActive, !dropping, !draggingOut, let board = dashboard,
+              !board.progress.isScrubbing, board.mirror?.waitingForAccess != true,
+              !((board.page == .agenda || board.options?.section == .sync) && store.agenda.state == .requesting),
+              !(board.editingAgenda && (board.agendaEditor?.choosing == true || board.agendaEditor?.saving == true))
+        else { return }
+        if panel.isKeyWindow {
+            if board.holdingResult || (keyboardOpening && (board.search != nil || board.entry.currentEditor() != nil)) { return }
+            if let editor = panel.firstResponder as? NSTextView,
+               editor.hasMarkedText() || NSEvent.pressedMouseButtons & 1 != 0 ||
+               ProcessInfo.processInfo.systemUptime - lastKeystroke < 1.25 { return }
+        }
+        collapse()
     }
 
     func open(_ target: Page? = nil) {
         guard !closed else { return }
-        pendingLeave?.cancel()
         pendingHover?.cancel()
         shrink?.cancel()
         let incoming = downloadExpiry == nil ? [] : (surface.download?.urls ?? [])
@@ -494,6 +523,7 @@ final class Island: NSObject {
         dashboard?.show(opening, dropping: dropping, automatic: suggestedPage != nil)
         focusTick()
         surface.apply(geometry, open: true, animated: motion)
+        if panel.onDesktop && containsPointer(true) { checkLeave() }
         if !incoming.isEmpty { present(.download(incoming)) }
         if panel.isVisible { media.refresh() }
     }
@@ -515,11 +545,13 @@ final class Island: NSObject {
         dashboard?.endSearch(restoreFocus: false)
         if let line = dashboard?.lyric { store.lyrics.close(line) }
         visibilityChanged()
-        pendingLeave?.cancel()
+        stopLeaveChecks()
+        keyboardOpening = false
+        lastKeystroke = 0
         if let dashboard {
             if dashboard.page != suggestedPage {
                 switch dashboard.page {
-                case .codex, .timer, .mirror, .agenda, .devices: page = .todos
+                case .codex, .timer, .mirror, .agenda, .devices, .options: page = .todos
                 case .clipboard, .screenshots: page = .shelf
                 default: page = dashboard.page
                 }
@@ -529,7 +561,7 @@ final class Island: NSObject {
             dashboard.hideLevel()
             dashboard.track.stopReveal()
             dashboard.clearChats()
-            if dashboard.page.isHistory || dashboard.page == .mirror || dashboard.page == .agenda || dashboard.page == .devices { dashboard.show(page) }
+            if dashboard.page.isHistory || dashboard.page == .options || dashboard.page == .mirror || dashboard.page == .agenda || dashboard.page == .devices { dashboard.show(page) }
             dashboard.progress.active = false
             dashboard.endFocus()
             dashboard.isHidden = true
@@ -662,7 +694,7 @@ final class Island: NSObject {
 
     func togglePin() {
         pinned.toggle()
-        dashboard?.pin.update(pinned: pinned)
+        dashboard?.updatePin(pinned)
         checkLeave()
     }
 
@@ -720,7 +752,13 @@ final class Island: NSObject {
         menuActive = true
         defer { menuActive = false; checkLeave() }
         let menu = makeOptionsMenu()
-        menu.popUp(positioning: nil, at: .init(x: surface.bounds.width-46, y: expanded ? geometry.inset+118+(dashboard?.lyricHeight ?? 0) : 26), in: surface)
+        var origin = CGPoint(x: surface.bounds.width - 46, y: 26)
+        if expanded, let more = dashboard?.more {
+            // Keep the pointer inside the island when choosing the mirror.
+            let anchor = more.convert(more.bounds, to: surface)
+            origin = CGPoint(x: max(0, anchor.maxX - menu.size.width), y: anchor.maxY + 3)
+        }
+        menu.popUp(positioning: nil, at: origin, in: surface)
     }
 
     func makeOptionsMenu() -> NSMenu {
@@ -731,44 +769,40 @@ final class Island: NSObject {
             menu.addItem(i)
             return i
         }
+        if expanded {
+            let title = dashboard?.page == .mirror ? "关闭镜子" : "镜子"
+            item(title, #selector(toggleMirror)).image = MirrorIcon.menu
+            if !pinned {
+                item("固定展开", #selector(pinOpen)).image = NSImage(systemSymbolName: "pin", accessibilityDescription: nil)
+            }
+        }
         let search = item("全局搜索", #selector(showSearch))
         search.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
-        if store.agenda.enabled { _ = item("停止读取日历和提醒", #selector(disableAgenda)) }
-        if let reminders = store.reminders {
-            let sync = item("同步到提醒事项「今天」", #selector(toggleReminders))
-            sync.state = reminders.enabled ? .on : .off
-            if reminders.enabled { _ = item("立即同步提醒事项", #selector(syncNow)) }
-        }
-        if !menu.items.isEmpty { menu.addItem(.separator()) }
-        item("拖出成功后移除暂存", #selector(toggleRemove)).state = store.removeAfterDrop ? .on : .off
-        _ = item("清空文件暂存（保留原文件）", #selector(clear))
-        if store.windows.hasPins { _ = item("关闭全部贴图", #selector(closePins)) }
-        item("复制图片时短暂预览", #selector(togglePreview)).state = store.clipboard.showPreview ? .on : .off
+        item("蓝牙设备", #selector(showDevices)).image = NSImage(systemSymbolName: "headphones", accessibilityDescription: nil)
         menu.addItem(.separator())
-        _ = item("蓝牙设备", #selector(showDevices))
-        let lyrics = menu.addItem(withTitle: "实时歌词", action: nil, keyEquivalent: "")
-        menu.setSubmenu(lyricMenu(), for: lyrics)
-        let meter = item("实时音柱", #selector(toggleRhythm))
-        meter.state = media.rhythmEnabled ? .on : .off
-        meter.toolTip = "仅分析当前播放器的输出，在本机计算五个频段的强度"
-        if media.rhythmEnabled { _ = item("系统音频权限…", #selector(audioSettings)) }
-        let mode = item("使用系统媒体键", #selector(toggleMode))
-        mode.state = UserDefaults.standard.bool(forKey: Media.keyMode) ? .on : .off
-        mode.toolTip = "当前播放器未响应时可尝试此模式，可能需要辅助功能权限"
-        menu.addItem(.separator())
+        item("设置…", #selector(showOptions)).image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         menu.addItem(withTitle: "退出 Nook", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            .image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
         return menu
     }
+    @objc private func pinOpen() {
+        guard expanded, !pinned else { return }
+        togglePin()
+    }
+    @objc private func toggleMirror() { dashboard?.toggleMirror() }
     @objc func showSearch() {
         guard !closed, !dropping, !draggingOut else { return }
         if !expanded { open(.todos) }
         dashboard?.beginSearch()
+        keyboardOpening = !containsPointer(true)
     }
-    func newTodo() { open(.todos); dashboard?.focus() }
+    func newTodo() {
+        open(.todos)
+        dashboard?.focus()
+        keyboardOpening = !containsPointer(true)
+    }
     @objc private func showDevices() { open(.devices) }
-    @objc private func disableAgenda() { store.agenda.disable() }
-    @objc private func clear() { store.emptyShelf() }
-    @objc private func closePins() { store.windows.closePins() }
+    @objc private func showOptions() { open(.options) }
     func withLyricPanel(_ action: () -> NSApplication.ModalResponse) -> NSApplication.ModalResponse {
         let previous = menuActive
         menuActive = true
@@ -786,18 +820,9 @@ final class Island: NSObject {
         defer { menuActive = false; checkLeave() }
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
-    @objc private func togglePreview() { store.clipboard.showPreview.toggle() }
-    @objc private func toggleRemove() { store.removeAfterDrop.toggle() }
-    @objc private func toggleReminders() { store.reminders?.enabled.toggle(); dashboard?.reload() }
-    @objc private func syncNow() { store.reminders?.run(explicit: true) }
-    @objc private func toggleRhythm() { media.rhythmEnabled.toggle() }
-    @objc private func audioSettings() {
+    func audioSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
-    }
-    @objc private func toggleMode() {
-        let pref = UserDefaults.standard
-        pref.set(!pref.bool(forKey: Media.keyMode), forKey: Media.keyMode)
     }
 }

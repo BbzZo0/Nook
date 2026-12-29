@@ -15,7 +15,7 @@ The preview uses an ad hoc signature and has no Apple notarization. macOS may bl
 ## Your first file handoff
 
 1. Save the DMG and checksum to the same folder and [verify the download](Docs/BUILD.md). Save temporary shelf items before quitting an older copy.
-2. Open the DMG, drag Nook into Applications and launch it. Hover at the top center of a display. Click the pin to keep the panel open.
+2. Open the DMG, drag Nook into Applications and launch it. Hover at the top center of a display. To keep the panel open, click the pin in 1.16.2 or choose **… → 固定展开** in 1.16.3 and later.
 3. Drag a file from Finder to the top edge. Switch desktops or displays, then drag the file into another app. The original stays where it was.
 
 Nook hides in native full screen and Mission Control. Use the capsule in the menu bar for settings or to quit. [User guide in Chinese](Docs/Guide.zh-CN.md)
@@ -29,7 +29,7 @@ Nook hides in native full screen and Mission Control. Use the capsule in the men
 | Copy text from a screenshot | Copy an image and open the screenshot tab (截图). Right-click to recognize text or pin the image. Text and links go to clipboard history (剪贴板). |
 | Plan the day | Sync tasks to Today in Reminders. Start a focus timer beside a task. Click the date to manage calendar events or open a meeting link. |
 | Follow a Codex task | The compact indicator tracks work and unread replies. Click the Codex icon and choose a recent thread to open it in the local Codex desktop app. |
-| Check the camera | Click the mirror for a round front-camera preview. Scroll or pinch to zoom. Collapsing the panel stops the camera. |
+| Check the camera | Choose **… → 镜子** (the mirror icon in 1.16.2) for a round front-camera preview. Scroll or pinch to zoom. Collapsing the panel stops the camera. |
 
 <details>
 <summary>See sample screens</summary>

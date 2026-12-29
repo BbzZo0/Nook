@@ -56,7 +56,7 @@ extension NookTests {
         media.receive(.init(title: "Synthetic", artist: "A", playing: false, time: paused))
         let song = media.track
         precondition(board.trayBar?.groups.isHidden == false && board.shelfMenu(row: 0)?.item(withTitle: "设为当前歌曲的歌词") != nil)
-        precondition(island.makeOptionsMenu().item(withTitle: "实时歌词")?.submenu != nil)
+        precondition(island.makeOptionsMenu().item(withTitle: "设置…") != nil)
         var completed = false
         func wait(_ predicate: () -> Bool) {
             let end = Date().addingTimeInterval(4)
@@ -69,7 +69,9 @@ extension NookTests {
                      && board.lyric.frame.maxY < board.progress.convert(board.progress.bounds, to: board).minY)
         let text = board.lyric.subviews.first as! NSTextField
         precondition(text.stringValue == "乙" && (board.lyric.subviews.last as? NSTextField)?.stringValue == "B")
-        let timing = island.lyricMenu().items.compactMap { $0.view as? LyricTimingView }.first!
+        board.show(.options)
+        board.options!.select(.lyrics)
+        let timing = board.options!.timing!
         timing.laterLyrics()
         precondition(text.stringValue == "甲" && media.time.elapsed == 2 && store.lyrics.tenths == -2)
         timing.earlierLyrics()
@@ -77,6 +79,8 @@ extension NookTests {
         timing.earlierLyrics()
         timing.resetLyrics()
         precondition(store.lyrics.tenths == 0)
+        board.closeOptions()
+        precondition(board.page == .shelf && board.options == nil)
         store.lyrics.bilingual = false
         precondition(board.frame.height == before + 26 && board.lyric.subviews.last?.isHidden == true)
         store.lyrics.bilingual = true

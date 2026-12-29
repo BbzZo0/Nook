@@ -210,12 +210,12 @@ final class LyricLine: Canvas {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
     override func mouseDown(with event: NSEvent) {
         if retry { owner?.store.lyrics.reset() }
-        else { openMenu(event) }
+        else { openOptions() }
     }
-    override func rightMouseDown(with event: NSEvent) { openMenu(event) }
-    private func openMenu(_ event: NSEvent) {
-        guard let island = owner?.island else { return }
-        island.showShelfMenu(island.lyricMenu(), event: event, in: self)
+    override func rightMouseDown(with event: NSEvent) { openOptions() }
+    private func openOptions() {
+        owner?.show(.options)
+        owner?.options?.select(.lyrics)
     }
     var isVisibleForTiming: (IslandPanel) -> Bool = { $0.onDesktop && $0.occlusionState.contains(.visible) }
     private(set) var hasSheet = false

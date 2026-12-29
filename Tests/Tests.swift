@@ -6,6 +6,7 @@ struct NookTests {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         try testSearch()
+        try testOptionsAndLeave()
         try testNewFeatures()
         try testNetEaseLyrics()
         try testLyricPlayers()
@@ -167,22 +168,50 @@ struct NookTests {
             board.tabs.shelf.performClick(nil)
             precondition(board.page == .shelf && board.table.numberOfRows == 0)
             let options = b.makeOptionsMenu()
-            let removed = ["固定展开", "新建待办", "番茄钟与今日统计…", "智能截图暂存", "剪贴板历史"]
+            let removed = ["新建待办", "番茄钟与今日统计…", "智能截图暂存", "剪贴板历史"]
+            precondition(options.items.prefix(4).map(\.title) == ["镜子", "固定展开", "全局搜索", "蓝牙设备"])
             precondition(removed.allSatisfy { options.item(withTitle: $0) == nil })
-            precondition(options.item(withTitle: "实时音柱") != nil && options.item(withTitle: "复制图片时短暂预览") != nil)
+            precondition(options.items.map(\.title) == ["镜子", "固定展开", "全局搜索", "蓝牙设备", "", "设置…", "退出 Nook"])
+            precondition(options.items.allSatisfy { $0.state == .off && $0.submenu == nil })
             precondition(options.items.first?.isSeparatorItem == false && options.items.last?.isSeparatorItem == false)
             precondition(!zip(options.items, options.items.dropFirst()).contains { $0.isSeparatorItem && $1.isSeparatorItem })
-            print("PASS — five redundant options removed, remaining settings and separator positions preserved")
+            print("PASS — mirror and pin in More, previous settings and separators preserved")
             let pin = board.pin
             let pinFrame = pin.frame
+            let tabs = [board.tabs.todos, board.tabs.shelf, board.tabs.codex]
+            let slots = tabs.map { $0.convert($0.bounds, to: board) }
+            let more = board.more.frame
+            let timer = board.timerControl.frame
+            let strip = board.more.superview!
+            let glass = strip.layer!.sublayers!.compactMap { $0 as? CAGradientLayer }.first!
+            let pinPoint = CGPoint(x: pinFrame.midX, y: pinFrame.midY)
+            func checkTools(_ pinned: Bool) {
+                precondition(tabs.map { $0.convert($0.bounds, to: board) } == slots && board.more.frame == more)
+                precondition(board.completion.frame.maxX <= board.tabs.frame.maxX)
+                precondition(board.timerControl.frame.maxX == (pinned ? pinFrame.minX : more.minX))
+                precondition(board.timerControl.frame.minX > board.tabs.frame.maxX)
+                precondition(glass.frame == board.timerControl.frame.union(more).insetBy(dx: 0, dy: 2))
+                precondition(pin.isHidden == !pinned && pin.isEnabled == pinned)
+                let hit = strip.hitTest(strip.convert(pinPoint, to: board))
+                precondition(pinned ? hit === pin : hit === board.timerControl.toggle)
+            }
+            precondition(timer.width == 80 && more.width == 38 && timer.midY == more.midY)
+            precondition(more.maxX == board.bounds.width - board.tabs.frame.minX)
+            for (i, tab) in slots.enumerated() {
+                precondition(tab.width == 44 && tab.height == 32 && tab.midY == timer.midY)
+                precondition(tab.minX == board.tabs.frame.minX + CGFloat(i) * tab.width)
+            }
+            checkTools(false)
             let tilt = pin.glyph.transform
             precondition(abs(atan2(tilt.m12, tilt.m11) - 25 * .pi / 180) < 0.001)
             precondition(pin.glyph.sublayers?.first?.opacity == 0)
-            precondition(!pin.isHidden && pin.image != nil && pin.state == .off)
+            precondition(pin.isHidden && pin.image != nil && pin.state == .off)
             precondition(pin.frame.midY == board.tabs.frame.midY && pin.frame.minX > board.tabs.frame.maxX)
             precondition(pin.toolTip == "固定展开" && !b.pinned)
             b.checkLeave()
-            pin.performClick(nil)
+            options.performActionForItem(at: options.indexOfItem(withTitle: "固定展开"))
+            checkTools(true)
+            precondition(b.makeOptionsMenu().item(withTitle: "固定展开") == nil)
             precondition(b.pinned && !a.pinned && pin.state == .on && pin.toolTip == "取消固定")
             precondition(CATransform3DIsIdentity(pin.glyph.transform) && pin.glyph.sublayers?.first?.opacity == 1)
             precondition(pin.frame == pinFrame)
@@ -191,6 +220,7 @@ struct NookTests {
             RunLoop.main.run(until: .init(timeIntervalSinceNow: 0.4))
             precondition(b.expanded && b.pinned && !pin.isHidden)
             pin.performClick(nil)
+            checkTools(false)
             precondition(!b.pinned && pin.state == .off && pin.toolTip == "固定展开")
             precondition(CATransform3DEqualToTransform(pin.glyph.transform, tilt) && pin.frame == pinFrame)
             let outside = !b.containsPointer(true)
@@ -202,9 +232,10 @@ struct NookTests {
             b.togglePin()
             precondition(pin.state == .off && pin.toolTip == "固定展开")
             for _ in 0..<20 { b.togglePin() }
+            checkTools(false)
             precondition(pin.glyph.sublayers?.count == 1 && pin.glyph.animationKeys()?.isEmpty != false)
             precondition(CATransform3DEqualToTransform(pin.glyph.transform, tilt) && !b.pinned)
-            print("PASS — pin angle, stable hit area, rapid toggles, display isolation and auto-collapse")
+            print("PASS — two-button glass toolbar, fixed tabs, menu pin, timer hit testing, rapid toggles and display isolation")
             b.collapse(animated: false)
             precondition(b.panel.frame == notebook.rect(false))
             a.tearDown()

@@ -17,37 +17,23 @@ extension NookTests {
         let board = island.dashboard!
         let camera = SimulatedCamera()
         island.makeMirrorFeed = { camera }
-        precondition(board.mirrorButton.frame.minX > board.timerControl.frame.maxX)
-        precondition(board.mirrorButton.frame.maxX <= board.pin.frame.minX)
-        let mirrorImage = board.mirrorButton.image!
-        let mirrorFrame = board.mirrorButton.iconFrame
-        precondition(mirrorFrame.size == CGSize(width: 16, height: 18))
-        let left = [board.tabs.todos, board.tabs.shelf, board.tabs.codex]
-        let right: [ActionButton] = [board.mirrorButton, board.pin, board.more]
-        let timer = board.timerControl.frame
-        precondition(timer.midX == board.bounds.midX)
-        let pitch = board.tabs.todos.bounds.width
-        precondition(pitch >= 44 && timer.minX - board.tabs.frame.maxX >= 4)
-        for (i, pair) in zip(left, right.reversed()).enumerated() {
-            let a = pair.0.convert(pair.0.bounds, to: board)
-            let b = pair.1.frame
-            precondition(a.size == b.size && a.height == 32)
-            precondition(a.midY == timer.midY && b.midY == timer.midY)
-            precondition(a.midX + b.midX == board.bounds.width)
-            precondition(a.minX == board.tabs.frame.minX + CGFloat(i) * pitch)
-            precondition(b.width - 2 * pair.1.highlightInset.width == 26)
+        func chooseMirror(_ title: String) {
+            let menu = island.makeOptionsMenu()
+            precondition(menu.items.first?.title == title)
+            precondition(menu.items.first?.image?.isTemplate == true)
+            menu.performActionForItem(at: 0)
         }
-        precondition(board.completion.frame.maxX <= board.tabs.frame.maxX)
-        print("PASS — equal toolbar spacing, mirrored button centers and centered timer")
+        let initial = island.makeOptionsMenu()
+        precondition(initial.items.first?.title == "镜子")
+        let initialTools = [board.timerControl.frame, board.more.frame, board.pin.frame]
         precondition(board.mirror == nil && camera.starts == 0)
         // An offscreen test window must never request macOS camera access.
         island.mirrorWindowVisible = { _ in true }
         weak var mirror: MirrorView?
         autoreleasepool {
-            board.mirrorButton.onPress?()
+            chooseMirror("镜子")
             precondition(board.page == .mirror && camera.starts == 1 && board.mirror?.waitingForAccess == true)
-            precondition(board.mirrorButton.image !== mirrorImage && board.mirrorButton.isAccessibilitySelected())
-            precondition(board.mirrorButton.iconFrame == mirrorFrame && board.mirrorButton.toolTip == "关闭镜子")
+            precondition([board.timerControl.frame, board.more.frame, board.pin.frame] == initialTools)
             let layer = CALayer()
             camera.callback?(.preview(layer))
             mirror = board.mirror
@@ -65,21 +51,22 @@ extension NookTests {
             precondition(board.mirror!.frame.midX == board.bounds.midX && board.mirror?.waitingForAccess == false)
             board.reload()
             precondition(camera.starts == 1)
-            board.mirrorButton.onPress?()
+            chooseMirror("关闭镜子")
             precondition(board.page == .shelf && board.mirror == nil && camera.stops == 1 && layer.superlayer == nil)
-            precondition(board.mirrorButton.image === mirrorImage && !board.mirrorButton.isAccessibilitySelected())
-            board.mirrorButton.onPress?()
+            chooseMirror("镜子")
             island.collapse(animated: false)
+            precondition(island.makeOptionsMenu().item(withTitle: "镜子") == nil)
+            initial.performActionForItem(at: 0)
             camera.callback?(.preview(layer))
             precondition(camera.stops == 2 && layer.superlayer == nil && board.mirror == nil)
             island.open()
             precondition(board.page == .todos && camera.starts == 2)
-            board.mirrorButton.onPress?()
+            chooseMirror("镜子")
             camera.callback?(.denied)
             board.show(.timer)
             board.settings?.close.onPress?()
             precondition(board.page == .todos && camera.stops == 3 && camera.starts == 3)
-            board.mirrorButton.onPress?()
+            chooseMirror("镜子")
             island.mirrorWindowVisible = { _ in false }
             NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: island.panel)
             precondition(board.page == .todos && camera.stops == 4)
@@ -90,9 +77,9 @@ extension NookTests {
         island.mirrorWindowVisible = { _ in true }
         for _ in 0..<100 {
             autoreleasepool {
-                board.mirrorButton.onPress?()
+                board.toggleMirror()
                 camera.callback?(.preview(CALayer()))
-                board.mirrorButton.onPress?()
+                board.toggleMirror()
                 CATransaction.flush()
             }
         }

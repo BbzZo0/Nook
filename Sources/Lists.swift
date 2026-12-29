@@ -1,7 +1,7 @@
 import AppKit
 
 enum Page {
-    case todos, shelf, screenshots, clipboard, timer, codex, mirror, agenda, devices
+    case todos, shelf, screenshots, clipboard, timer, codex, mirror, agenda, devices, options
     var isHistory: Bool { self == .screenshots || self == .clipboard }
     var isLocalList: Bool { self == .todos || self == .shelf || isHistory }
 }
@@ -334,7 +334,7 @@ extension Dashboard: NSTableViewDelegate, NSTableViewDataSource {
         case .shelf: return store.files.count
         case .screenshots: return store.clipboard.screenshots.count
         case .clipboard: return store.clipboard.items.count
-        case .timer, .mirror: return 0
+        case .timer, .mirror, .options: return 0
         case .codex: return chats.count
         }
     }
@@ -371,7 +371,7 @@ extension Dashboard: NSTableViewDelegate, NSTableViewDataSource {
             view.configure(store.clipboard.screenshots[row], owner: self)
             return view
         }
-        guard page != .timer && page != .mirror else { return nil }
+        guard page != .timer && page != .mirror && page != .options else { return nil }
         if page == .codex {
             guard chats.indices.contains(row) else { return nil }
             let view = tableView.makeView(withIdentifier: .init("chat"), owner: self) as? ChatButton ?? ChatButton()

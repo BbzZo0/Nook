@@ -131,7 +131,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     let timerControl: FocusControl
     let completion = CompletionMark(frame: .zero)
     let pin = PinButton()
-    let mirrorButton = MirrorButton()
+    private let toolGlass = CAGradientLayer()
     private(set) var mirror: MirrorView?
     private var beforeMirror: Page = .todos
     let more = ActionButton("更多选项", "ellipsis", 13, .quietInk)
@@ -153,6 +153,8 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     private var savedEvent: String?
     var editingAgenda: Bool { page == .agenda && agendaEditor != nil && store.agenda.state == .ready }
     private(set) var settings: FocusSettings?
+    private(set) var options: OptionsPanel?
+    private var beforeOptions: Page = .todos
     private var returnPage: Page = .todos
     private(set) var chats = [CodexChat]()
     private let status = label("", 13, .quietInk)
@@ -210,6 +212,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if page == .devices { return 176 + CGFloat(min(4, max(2, store.bluetooth.devices.count))) * DeviceRow.height }
         if page == .codex { return 142 + 4 * 36 }
         if page == .timer { return 278 }
+        if page == .options { return 312 }
         if page == .mirror { return 374 }
         if page == .agenda { return 176 + CGFloat(min(4, max(2, store.agenda.entries.count))) * AgendaRow.height }
         if page == .screenshots {
@@ -227,7 +230,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         self.store = owner.store
         self.media = owner.media
         timerControl = FocusControl(owner.store.focus)
-        // Three matching slots on either side of a centered timer, with at least 4 pt of clearance.
+        // Preserve the original tab widths independently of the pin's visibility.
         let slotWidth = floor((owner.geometry.full.width - 2 * margin - timerControl.frame.width - 8) / 6)
         tabs = PagePicker(slotWidth: slotWidth)
         super.init(frame: CGRect(x: 0, y: owner.geometry.inset, width: owner.geometry.full.width, height: owner.geometry.bodyHeight))
@@ -238,6 +241,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             (v === cover ? self : content).addSubview(v)
         }
         let contentWidth = w - 2 * margin
+        content.wantsLayer = true
         addSubview(content)
         cover.musicOwner = self
         put(cover, margin, 16, 46, 46)
@@ -279,22 +283,23 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         put(completion, tabs.frame.minX + tabs.codex.frame.midX + 9, 83, 11, 32)
         completion.count = owner.surface.capsule.completion.count
         completion.activity = owner.inbox.activity
-        for (index, button) in [mirrorButton, pin, more].enumerated() {
-            let x = w - margin - CGFloat(3 - index) * slotWidth
-            put(button, x, 83, slotWidth, 32)
-            button.highlightInset = CGSize(width: (slotWidth - 26) / 2, height: 3)
+        let toolWidth: CGFloat = 38
+        for (index, button) in [pin, more].enumerated() {
+            let x = w - margin - CGFloat(2 - index) * toolWidth
+            put(button, x, tabs.frame.minY, toolWidth, tabs.frame.height)
+            button.highlightInset = CGSize(width: 2, height: 3)
         }
-        mirrorButton.onPress = { [weak self] in
-            guard let self, self.island?.expanded == true else { return }
-            self.show(self.page == .mirror ? self.beforeMirror : .mirror)
-        }
-        timerControl.frame.origin = CGPoint(x: (w - timerControl.frame.width) / 2, y: 83)
+        toolGlass.anchorPoint = CGPoint(x: 1, y: 0.5)
+        toolGlass.position = CGPoint(x: more.frame.maxX, y: more.frame.midY)
+        toolGlass.cornerRadius = 14
+        toolGlass.colors = [0.078, 0.048].map { NSColor.ink(0xFFFFFF, $0).cgColor }
+        content.layer?.insertSublayer(toolGlass, at: 0)
         content.addSubview(timerControl)
         timerControl.onSettings = { [weak self] in
             guard let self else { return }
             self.show(self.page == .timer ? self.returnPage : .timer)
         }
-        pin.update(pinned: owner.pinned)
+        updatePin(owner.pinned)
         pin.onPress = { [weak self] in self?.island?.togglePin() }
         more.onPress = { [weak self] in self?.island?.showMenu() }
         put(today, w - margin - 36, 125, 36, 36)
@@ -351,10 +356,61 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         NotificationCenter.default.removeObserver(self)
     }
 
-    @objc private func updateLyrics() { lyric.sync() }
+    @objc private func updateLyrics() {
+        lyric.sync()
+        options?.lyricsChanged()
+    }
+
+    // Grow the shared capsule to the left. The ellipsis and page tabs never move.
+    func updatePin(_ pinned: Bool) {
+        let animated = more.canAnimate && island?.expanded == true
+        let startWidth = toolGlass.presentation()?.bounds.width ?? toolGlass.bounds.width
+        let timer = timerControl.layer
+        let startX = timer?.presentation()?.position.x ?? timer?.position.x
+        let startOpacity = pin.isHidden ? 0 : pin.layer?.presentation()?.opacity ?? Float(pin.alphaValue)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        toolGlass.removeAnimation(forKey: "width")
+        timer?.removeAnimation(forKey: "slide")
+        pin.layer?.removeAnimation(forKey: "reveal")
+        pin.isHidden = !pinned && !animated
+        pin.isEnabled = pinned
+        pin.update(pinned: pinned)
+        pin.alphaValue = pinned ? 1 : 0
+        let edge = pinned ? pin.frame.minX : more.frame.minX
+        timerControl.frame.origin = CGPoint(x: edge - timerControl.frame.width, y: more.frame.minY)
+        toolGlass.bounds.size = CGSize(width: more.frame.maxX - timerControl.frame.minX, height: 28)
+        if animated, let timer, let startX {
+            let width = CABasicAnimation(keyPath: "bounds.size.width")
+            width.fromValue = startWidth
+            width.toValue = toolGlass.bounds.width
+            width.duration = 0.24
+            width.timingFunction = CAMediaTimingFunction(controlPoints: 0.26, 0.74, 0.25, 1)
+            toolGlass.add(width, forKey: "width")
+            let slide = CABasicAnimation(keyPath: "position.x")
+            slide.fromValue = startX
+            slide.toValue = timer.position.x
+            slide.duration = width.duration
+            slide.timingFunction = width.timingFunction
+            timer.add(slide, forKey: "slide")
+            // Keep the pin out of the way while the time passes through its slot.
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = pinned ? [startOpacity, startOpacity, 1] : [startOpacity, 0, 0]
+            fade.keyTimes = pinned ? [0, 0.32, 1] : [0, 0.26, 1]
+            fade.duration = width.duration
+            if !pinned {
+                CATransaction.setCompletionBlock { [weak pin] in
+                    if pin?.isEnabled == false { pin?.isHidden = true }
+                }
+            }
+            pin.layer?.add(fade, forKey: "reveal")
+        }
+        CATransaction.commit()
+    }
 
     func fitLyrics() {
-        let base = search != nil ? 67 + SearchPanel.height : (editingAgenda ? agendaEditor!.bodyHeight : Self.height(page, store: store))
+        let base = search != nil ? 67 + SearchPanel.height : (options?.bodyHeight ??
+            (editingAgenda ? agendaEditor!.bodyHeight : Self.height(page, store: store)))
         let total = base + lyricHeight
         if frame.height != total { frame.size.height = total }
         // Keep list and toolbar coordinates stable when the music header grows.
@@ -418,6 +474,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         }
         let song = media.track
         lyric.sync()
+        options?.lyricsChanged()
         cover.update(media)
         chargeBadge.charge = store.charge
         chargeBadge.isHidden = store.charge == nil
@@ -499,16 +556,23 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if search != nil { endSearch(restoreFocus: false) }
         if target != .screenshots && island?.draggingOut != true { imageExport = nil }
         if target != page { table.releaseHoverFocus(); endFocus() }
+        let previous = page == .options ? beforeOptions : page
+        if target == .options && page != .options {
+            beforeOptions = page == .mirror ? beforeMirror : (page == .timer ? returnPage : page)
+        } else if target != .options {
+            options?.removeFromSuperview()
+            options = nil
+        }
         if target == .devices && page != .devices {
-            let previous = page == .timer ? returnPage : (page == .mirror ? beforeMirror : page)
-            if previous != .devices { beforeDevices = previous }
+            let origin = page == .timer ? returnPage : (page == .mirror ? beforeMirror : previous)
+            if origin != .devices { beforeDevices = origin }
         }
         if target != .mirror { stopMirror() }
         if target == .mirror && page != .mirror {
-            beforeMirror = page == .timer ? returnPage : page
+            beforeMirror = page == .timer ? returnPage : previous
         }
         if page == .codex && target != .codex { clearChats() }
-        if target == .timer && page != .timer { returnPage = page == .mirror ? beforeMirror : page }
+        if target == .timer && page != .timer { returnPage = page == .mirror ? beforeMirror : previous }
         if target.isHistory { store.clipboard.updatePermission() }
         if target == .screenshots { store.scenes.openedScreenshots() }
         if target == .agenda {
@@ -526,7 +590,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             view.frame.origin = .init(x: round((bounds.width-view.frame.width)/2), y: 126)
             mirror = view
             content.addSubview(view)
-            mirrorButton.update(active: true)
             view.start(in: island)
         }
         if scroll.contentView.bounds.origin != .zero {
@@ -574,6 +637,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             agendaEditor = nil
             savedEvent = nil
             if beforeMirror == .agenda { beforeMirror = .todos }
+            if beforeOptions == .agenda { beforeOptions = .todos }
             if beforeDevices == .agenda { beforeDevices = .todos }
             if returnPage == .agenda { returnPage = .todos }
             if page == .agenda { show(.todos) }
@@ -585,7 +649,13 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
                 savedEvent = nil
             } else if wasEmpty { revealUpcoming() }
         }
+        options?.agendaChanged()
         island?.checkLeave()
+    }
+
+    func toggleMirror() {
+        guard island?.expanded == true else { return }
+        show(page == .mirror ? beforeMirror : .mirror)
     }
 
     func stopMirror() {
@@ -593,7 +663,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         mirror.stop()
         mirror.removeFromSuperview()
         self.mirror = nil
-        mirrorButton.update(active: false)
     }
 
     @objc private func historyChanged() {
@@ -645,10 +714,16 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             content.addSubview(panel)
         }
         settings?.isHidden = page != .timer
+        if page == .options && options == nil {
+            let pane = OptionsPanel(owner: self)
+            pane.frame.origin = CGPoint(x: margin, y: 124)
+            options = pane
+            content.addSubview(pane)
+        }
         refreshStats()
         let height = composing ? agendaEditor!.bodyHeight : Self.height(page, store: store)
         fitLyrics()
-        let contentPage = page == .timer ? returnPage : (page == .mirror ? beforeMirror : page)
+        let contentPage = page == .timer ? returnPage : (page == .mirror ? beforeMirror : (page == .options ? beforeOptions : page))
         let selected = contentPage == .devices ? beforeDevices : contentPage
         tabs.update(page: selected.isHistory ? .shelf : (selected == .agenda ? .todos : selected), tasks: store.pending, files: store.files.count)
         let listOnly = page != .todos
@@ -706,6 +781,10 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         scroll.isHidden = composing || numberOfRows(in: table) == 0 || empty.dropping
         empty.isHidden = !shelf || !scroll.isHidden
         if store.failedToRead && page == .todos { notice("待办文件无法读取") }
+    }
+
+    func closeOptions() {
+        if page == .options { show(beforeOptions) }
     }
 
     func refreshRows(reusingViews: Bool = false) {

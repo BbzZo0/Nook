@@ -152,7 +152,7 @@ final class FocusClock: NSObject {
     }
 }
 
-/// The timer and its controls stay in the same toolbar slot on every page.
+/// The timer shares its glass background with the trailing toolbar actions.
 final class FocusControl: Canvas {
     final class ToggleButton: ActionButton {
         override func rightMouseDown(with event: NSEvent) { superview?.rightMouseDown(with: event) }
@@ -222,15 +222,11 @@ final class FocusControl: Canvas {
     func tick(_ clock: FocusClock) { toggle.setTime(clock.readout) }
 
     override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 3.5, dy: 2.5)
-        let pane = NSBezierPath(roundedRect: rect, xRadius: rect.height/2, yRadius: rect.height/2)
-        NSGradient(colors: [.ink(0xFFFFFF, 0.12), .ink(0xFFFFFF, 0.055)])?.draw(in: pane, angle: 90)
-        NSColor.ink(0xFFFFFF, 0.095).setStroke()
-        pane.lineWidth = 0.7
-        pane.stroke()
+        let pixel = 1 / (window?.backingScaleFactor ?? 1)
+        NSColor.ink(0xFFFFFF, 0.16).setFill()
+        CGRect(x: bounds.maxX - pixel, y: 9, width: pixel, height: 14).fill()
         if !stop.isHidden {
-            NSColor.ink(0xFFFFFF, 0.15).setFill()
-            CGRect(x: stop.frame.minX, y: 10, width: 1, height: 12).fill()
+            CGRect(x: stop.frame.minX, y: 10, width: pixel, height: 12).fill()
         }
     }
 }

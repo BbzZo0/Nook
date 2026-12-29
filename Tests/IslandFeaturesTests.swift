@@ -185,7 +185,8 @@ extension NookTests {
         island.open()
         let board = island.dashboard!
         let control = board.timerControl
-        precondition(control.frame.minX > board.tabs.frame.maxX && control.frame.maxX < board.pin.frame.minX)
+        precondition(control.frame.minX > board.tabs.frame.maxX && control.frame.maxX == board.more.frame.minX)
+        precondition(board.pin.isHidden && !board.pin.isEnabled)
         precondition(control.toggle.stamp.string == "25:00" && control.stop.isHidden)
         let row = board.tableView(board.table, viewFor: nil, row: 0) as! ListRow
         row.start.onPress?()
