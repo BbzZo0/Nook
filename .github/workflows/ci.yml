@@ -1,0 +1,32 @@
+name: macOS checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check scripts and metadata
+        run: |
+          for file in Scripts/*.sh; do bash -n "$file"; done
+          plutil -lint Resources/Info.plist Resources/Nook.entitlements
+          xcrun --show-sdk-version
+          xcrun swiftc --version
+      - name: Build without personal signing credentials
+        run: ./Scripts/build.sh --adhoc
+      - name: Verify signatures, architecture and license notices
+        run: ./Scripts/verify-app.sh
+      - name: Run tests with sample data
+        run: ./Scripts/test.sh

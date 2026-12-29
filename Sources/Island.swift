@@ -1,0 +1,732 @@
+import AppKit
+import QuartzCore
+
+/// Only sampled while a pointer is inside the collapsed panel. A fast entry
+/// requires a slightly longer stop than a deliberate, slow approach.
+struct HoverIntent {
+    private var position: CGPoint
+    private var last: TimeInterval
+    private var stillSince: TimeInterval
+    private var quick = false
+
+    init(at position: CGPoint, time: TimeInterval) {
+        self.position = position
+        last = time
+        stillSince = time
+    }
+
+    mutating func ready(at point: CGPoint, time: TimeInterval) -> Bool {
+        let interval = max(0.001, time-last)
+        let speed = hypot(point.x-position.x, point.y-position.y) / interval
+        last = time
+        position = point
+        if speed > 95 {
+            stillSince = time
+            quick = quick || speed > 420
+        }
+        return time-stillSince >= (quick ? 0.16 : 0.105)
+    }
+}
+
+final class Surface: Canvas {
+    weak var island: Island?
+    let capsule = Capsule()
+    private let silhouette = CAShapeLayer()
+    private var transitionStart: CGPath?
+    private var rim: GlassRim?
+    private var banner: NoticeView?
+    var download: DownloadHandle? { banner?.download }
+    var hasDownload: Bool { download?.isHidden == false }
+    var hasMeeting: Bool { banner?.join.link != nil }
+    var aimingAtMeeting: Bool {
+        guard let button = banner?.join, !button.isHidden, let window else { return false }
+        return button.bounds.insetBy(dx: -6, dy: -6).contains(button.convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+    private var tracking: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        // Only the rounded corners are transparent. Keep the entire camera
+        // band at opaque sRGB black, including during the opening animation.
+        layer?.backgroundColor = NSColor.ink(0x000000).cgColor
+        layer?.mask = silhouette
+        capsule.wantsLayer = true
+        addSubview(capsule)
+        registerForDraggedTypes([.fileURL])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard tracking == nil else { return }
+        let area = NSTrackingArea(rect: .zero,
+            options: [.mouseEnteredAndExited, .inVisibleRect, .activeAlways, .enabledDuringMouseDrag],
+            owner: self, userInfo: nil)
+        tracking = area
+        addTrackingArea(area)
+    }
+
+    override func mouseEntered(with event: NSEvent) { island?.entered() }
+    override func mouseExited(with event: NSEvent) { island?.exited() }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { island?.showMenu(); return }
+        if island?.expanded == false { island?.open() }
+        else { island?.dashboard?.endFocus() }
+    }
+    override func rightMouseDown(with event: NSEvent) { island?.showMenu() }
+
+    // Drag destination is the entire island, even before its opening animation.
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !(sender.draggingSource is RowsTable), !(sender.draggingSource is DownloadHandle),
+              sender.draggingSourceOperationMask.contains(.copy),
+              sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        else { return [] }
+        island?.beginDrop()
+        return .copy
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        island?.dropping == true ? .copy : []
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { island?.finishDrop([]) }
+    override func draggingEnded(_ sender: NSDraggingInfo) { island?.finishDrop([]) }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { island?.dropping == true }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter(\.isFileURL)
+        island?.finishDrop(urls)
+        return !urls.isEmpty
+    }
+
+    func shape(_ geometry: Geometry, open: Bool, notice: Bool = false) -> CGPath {
+        let size = notice ? geometry.noticeRect.size : (open ? geometry.full : geometry.compact)
+        let width = size.width
+        let x = (bounds.width-width)/2
+        let bottom = size.height
+        let r: CGFloat = notice ? 22 : (open ? geometry.bottomRadius : 11)
+        // The top edge stays beyond the clip, including every intermediate frame.
+        // This keeps the display edge perfectly flush, without a bright seam.
+        let p = CGMutablePath()
+        p.move(to: .init(x: x, y: -12))
+        p.addLine(to: .init(x: x+width, y: -12))
+        p.addLine(to: .init(x: x+width, y: bottom-r))
+        p.addCurve(to: .init(x: x+width-r, y: bottom), control1: .init(x: x+width, y: bottom-r*0.32),
+                   control2: .init(x: x+width-r*0.32, y: bottom))
+        p.addLine(to: .init(x: x+r, y: bottom))
+        p.addCurve(to: .init(x: x, y: bottom-r), control1: .init(x: x+r*0.32, y: bottom),
+                   control2: .init(x: x, y: bottom-r*0.32))
+        p.closeSubpath()
+        return p
+    }
+
+    // Resize the window once. Core Animation runs the transition without per-frame timers.
+    func updateTint(_ tint: NSColor?, animated: Bool) {
+        rim?.updateTint(tint, animated: animated)
+    }
+
+    // The window changes width once, before the mask moves. Recenter the actual
+    // on-screen outline in the new window, preserving its distance from the top.
+    static func centered(_ path: CGPath, in width: CGFloat) -> CGPath {
+        let offset = width / 2 - path.boundingBoxOfPath.midX
+        guard abs(offset) > 0.001 else { return path }
+        var shift = CGAffineTransform(translationX: offset, y: 0)
+        return path.copy(using: &shift) ?? path
+    }
+
+    private func currentOutline() -> CGPath? {
+        if silhouette.animation(forKey: "shape") != nil {
+            // A second request can arrive before the first transaction is committed.
+            return silhouette.presentation()?.path ?? transitionStart ?? silhouette.path
+        }
+        return silhouette.path
+    }
+
+    func apply(_ geometry: Geometry, open: Bool, animated: Bool, notice: IslandNotice? = nil) {
+        let showing = notice != nil
+        let start = animated ? currentOutline().map { Self.centered($0, in: bounds.width) } : nil
+        let target = shape(geometry, open: open, notice: showing)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        capsule.cutout = geometry.cutout
+        capsule.frame = .init(x: (bounds.width-geometry.compact.width)/2, y: 0,
+                              width: geometry.compact.width, height: geometry.compact.height)
+        capsule.alphaValue = open || (showing && !geometry.notched) ? 0 : 1
+        if capsule.alphaValue == 0 { capsule.cover.finishTransition() }
+        if !open { island?.dashboard?.cover.finishTransition() }
+        if let notice {
+            if banner == nil {
+                let view = NoticeView(frame: .zero)
+                addSubview(view)
+                view.download.island = island
+                banner = view
+            }
+            banner?.frame = CGRect(x: 0, y: geometry.inset, width: bounds.width, height: 56)
+            banner?.display(notice, animated: animated)
+        } else { banner?.dismiss() }
+        island?.dashboard?.alphaValue = open ? 1 : 0
+        silhouette.frame = bounds
+        silhouette.path = target
+        silhouette.removeAnimation(forKey: "shape")
+        transitionStart = nil
+        if let start, start != target {
+            transitionStart = start
+            let change = CABasicAnimation(keyPath: "path")
+            change.fromValue = start
+            change.toValue = target
+            change.duration = open || showing ? 0.23 : 0.16
+            change.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.82, 0.25, 1)
+            silhouette.add(change, forKey: "shape")
+        }
+        if open || showing {
+            if rim == nil {
+                let glass = GlassRim()
+                layer?.insertSublayer(glass.layer, at: 0)
+                rim = glass
+            }
+            rim?.updateTint(open ? island?.media.tint : nil, animated: false)
+            rim?.show(in: bounds, below: geometry.inset, path: target,
+                      scale: window?.backingScaleFactor ?? 2, animated: animated)
+        } else {
+            rim?.hide()
+        }
+        let reveal = open ? island?.dashboard?.layer : capsule.layer
+        let opacity = reveal?.presentation()?.opacity ?? 0
+        capsule.layer?.removeAnimation(forKey: "fade")
+        island?.dashboard?.layer?.removeAnimation(forKey: "fade")
+        if animated && !showing && opacity < 1 {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = opacity
+            fade.toValue = 1
+            fade.duration = open ? 0.21 : 0.15
+            reveal?.add(fade, forKey: "fade")
+        }
+        CATransaction.commit()
+    }
+}
+
+final class Island: NSObject {
+    let inbox: CodexInbox
+    let store: Store
+    let media: Media
+    private(set) var geometry: Geometry
+    let panel: IslandPanel
+    let surface: Surface
+    private(set) var dashboard: Dashboard?
+    private(set) var expanded = false
+    private(set) var pinned = false
+    private(set) var dropping = false
+    var draggingOut = false
+    var makeMirrorFeed: () -> MirrorFeed = { FrontCamera() }
+    var mirrorWindowVisible: (IslandPanel) -> Bool = { $0.onDesktop && $0.occlusionState.contains(.visible) }
+    var mirrorVisible: Bool {
+        !closed && expanded && dashboard?.page == .mirror && mirrorWindowVisible(panel)
+    }
+    func dismissMirror() {
+        guard dashboard?.page == .mirror else { return }
+        if expanded && !closed { dashboard?.show(.todos) }
+        else { dashboard?.stopMirror() }
+    }
+    private var page: Page = .todos
+    private var suggestedPage: Page?
+    private var previousDropPage: Page?
+    var levelsChanged: (() -> Void)?
+    var canShowLevels: Bool {
+        !closed && !expanded && !surface.capsule.levels.isHidden &&
+            panel.onDesktop && panel.occlusionState.contains(.visible)
+    }
+    private var menuActive = false
+    private var pendingHover: DispatchWorkItem?
+    private var pendingLeave: DispatchWorkItem?
+    private var shrink: DispatchWorkItem?
+    private var dismissNotice: DispatchWorkItem?
+    private var downloadExpiry: DispatchWorkItem?
+    private var queuedDownloads = [URL]()
+    private var downloadRetry: DispatchWorkItem?
+    private var previewingScreenshot = false
+    private var previewingAgenda = false
+    private var closed = false
+    private var motion: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    init(geometry: Geometry, store: Store, media: Media, inbox: CodexInbox = CodexInbox()) {
+        self.inbox = inbox
+        self.geometry = geometry
+        self.store = store
+        self.media = media
+        let rect = geometry.rect(false)
+        panel = IslandPanel(rect)
+        surface = Surface(frame: CGRect(origin: .zero, size: rect.size))
+        super.init()
+        surface.island = self
+        panel.island = self
+        panel.contentView = surface
+        panel.setFrame(rect, display: false)
+        surface.apply(geometry, open: false, animated: false)
+        NotificationCenter.default.addObserver(self, selector: #selector(changed(_:)), name: Store.didChange, object: store)
+        NotificationCenter.default.addObserver(self, selector: #selector(focusChanged), name: FocusClock.changed, object: store.focus)
+        NotificationCenter.default.addObserver(self, selector: #selector(focusTick), name: FocusClock.tick, object: store.focus)
+        NotificationCenter.default.addObserver(self, selector: #selector(resigned), name: NSWindow.didResignKeyNotification, object: panel)
+        NotificationCenter.default.addObserver(self, selector: #selector(mediaChanged), name: Media.didChange, object: media)
+        NotificationCenter.default.addObserver(self, selector: #selector(inboxChanged), name: CodexInbox.changed, object: inbox)
+        NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged),
+            name: NSWindow.didChangeOcclusionStateNotification, object: panel)
+        NotificationCenter.default.addObserver(self, selector: #selector(chargeChanged), name: Store.chargeChanged, object: store)
+        chargeChanged()
+        inboxChanged()
+        updateCounts()
+    }
+
+    @objc private func focusChanged() {
+        dashboard?.timerControl.update(store.focus)
+        dashboard?.refreshStats()
+        if expanded && dashboard?.page == .todos { dashboard?.refreshRows() }
+    }
+
+    @objc private func focusTick() {
+        guard expanded, let board = dashboard else { return }
+        board.timerControl.tick(store.focus)
+        guard board.page == .todos, let task = store.focus.task,
+              let row = store.tasks.firstIndex(where: { $0.id == task }) else { return }
+        (board.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ListRow)?.tick(store.focus)
+    }
+
+    @objc private func chargeChanged() {
+        let capsule = surface.capsule
+        capsule.battery.charge = store.charge
+        capsule.needsLayout = true
+        capsule.needsDisplay = true
+        capsule.update(media)
+        dashboard?.updateTrack()
+    }
+
+    @objc private func inboxChanged() {
+        surface.capsule.completion.count = inbox.count
+        surface.capsule.completion.activity = inbox.activity
+        dashboard?.completion.count = inbox.count
+        dashboard?.completion.activity = inbox.activity
+        mediaChanged()
+        if expanded && dashboard?.page == .codex { dashboard?.loadChats() }
+    }
+
+    @objc private func mediaChanged() {
+        surface.capsule.update(media)
+        if expanded { surface.updateTint(media.tint, animated: motion && panel.onDesktop) }
+        visibilityChanged()
+    }
+
+    func syncDevices() {
+        let visible = !closed && expanded && dashboard?.page == .devices &&
+            panel.onDesktop && panel.occlusionState.contains(.visible)
+        store.bluetooth.setVisible(visible, for: self)
+    }
+
+    @objc private func visibilityChanged() {
+        if dashboard?.page == .devices { syncDevices() }
+        let visible = panel.onDesktop && panel.occlusionState.contains(.visible)
+        if !visible {
+            surface.capsule.cover.finishTransition()
+            dashboard?.cover.finishTransition()
+        }
+        if dashboard?.page == .mirror && !mirrorWindowVisible(panel) { dismissMirror() }
+        surface.capsule.completion.visible = visible && !expanded
+        dashboard?.completion.visible = visible && expanded
+        if !canShowLevels { surface.capsule.levels.show(0) }
+        levelsChanged?()
+    }
+
+    func display() {
+        guard !closed, !panel.isVisible else { return }
+        panel.orderFrontRegardless()
+    }
+
+    func tearDown() {
+        guard !closed else { return }
+        closed = true
+        syncDevices()
+        dashboard?.stopMirror()
+        cancelDownloads()
+        levelsChanged = nil
+        dashboard?.progress.active = false
+        pendingHover?.cancel()
+        pendingLeave?.cancel()
+        shrink?.cancel()
+        dismissNotice?.cancel()
+        NotificationCenter.default.removeObserver(self)
+        panel.orderOut(nil)
+        panel.close()
+    }
+    deinit { tearDown() }
+
+    @objc private func changed(_ event: Notification) {
+        updateCounts()
+        if event.userInfo?["parked"] as? Bool == true,
+           !(expanded && (dashboard?.typing == true || dashboard?.page == .mirror ||
+                          dashboard?.progress.isScrubbing == true || (pinned && dashboard?.page != .shelf))) {
+            revealShelf()
+        } else if expanded { dashboard?.reload() }
+    }
+
+    private func updateCounts() {
+        let counts = (store.pending, store.files.count)
+        surface.capsule.counts = counts
+    }
+
+    func fitContent(height: CGFloat) {
+        guard expanded, geometry.bodyHeight != height else { return }
+        geometry.bodyHeight = height
+        panel.setFrame(geometry.rect(true), display: false)
+        surface.apply(geometry, open: true, animated: false)
+        checkLeave()
+    }
+
+    @objc private func resigned() {
+        dashboard?.entry.updateHint(focused: false)
+        checkLeave()
+    }
+
+    func entered() {
+        pendingLeave?.cancel()
+        pendingHover?.cancel()
+        guard !expanded, !closed, panel.onDesktop, !surface.hasDownload, !draggingOut else { return }
+        let intent = HoverIntent(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime)
+        let delay = surface.hasMeeting ? 0.45 : (store.smartHover ? 0.055 : 0.09)
+        sampleHover(intent, after: delay)
+    }
+
+    private func sampleHover(_ intent: HoverIntent, after delay: TimeInterval) {
+        let job = DispatchWorkItem { [weak self] in
+            guard let self, !self.expanded, !self.closed, self.panel.onDesktop, !self.draggingOut,
+                  !self.surface.hasDownload, !self.surface.aimingAtMeeting,
+                  (self.previewingScreenshot || self.previewingAgenda) ? self.panel.frame.contains(NSEvent.mouseLocation) : self.containsPointer(false)
+            else { return }
+            var next = intent
+            if self.store.smartHover && !next.ready(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime) {
+                self.sampleHover(next, after: 0.055)
+                return
+            }
+            self.open()
+        }
+        pendingHover = job
+        DispatchQueue.main.asyncAfter(deadline: .now()+delay, execute: job)
+    }
+
+    func exited() {
+        pendingHover?.cancel()
+        pendingHover = nil
+        checkLeave()
+    }
+
+    func containsPointer(_ wide: Bool) -> Bool {
+        let rect = geometry.rect(wide)
+        let p = NSEvent.mouseLocation
+        return p.x >= rect.minX && p.x <= rect.maxX && p.y >= rect.minY && p.y <= rect.maxY
+    }
+
+    func checkLeave() {
+        pendingLeave?.cancel()
+        guard expanded, !closed, !pinned else { return }
+        let job = DispatchWorkItem { [weak self] in
+            guard let self, !self.containsPointer(true), !self.pinned, !self.menuActive,
+                  !self.dropping, !self.draggingOut, self.dashboard?.progress.isScrubbing != true,
+                  self.dashboard?.mirror?.waitingForAccess != true,
+                  !(self.dashboard?.page == .agenda && self.store.agenda.state == .requesting),
+                  !(self.dashboard?.editingAgenda == true && (self.dashboard?.agendaEditor?.choosing == true ||
+                                                             self.dashboard?.agendaEditor?.saving == true)),
+                  !(self.panel.isKeyWindow && self.dashboard?.typing == true)
+            else { return }
+            self.collapse()
+        }
+        pendingLeave = job
+        DispatchQueue.main.asyncAfter(deadline: .now()+0.32, execute: job)
+    }
+
+    func open(_ target: Page? = nil) {
+        guard !closed else { return }
+        pendingLeave?.cancel()
+        pendingHover?.cancel()
+        shrink?.cancel()
+        let incoming = downloadExpiry == nil ? [] : (surface.download?.urls ?? [])
+        dismissNotice?.cancel()
+        dismissNotice = nil
+        if !expanded {
+            // Explicit commands and drafts take precedence. A suggestion never
+            // changes an open panel or replaces the user's normal starting page.
+            let resumingDraft = page == .todos && dashboard?.entry.stringValue.isEmpty == false
+            if let target {
+                page = target
+                suggestedPage = nil
+            } else if !resumingDraft {
+                suggestedPage = store.scenes.next(store: store, inbox: inbox, agendaBanner: previewingAgenda)
+            }
+        }
+        previewingScreenshot = false
+        previewingAgenda = false
+        if expanded {
+            if let target { dashboard?.show(target, dropping: dropping) }
+            return
+        }
+        expanded = true
+        visibilityChanged()
+        let opening = suggestedPage ?? page
+        geometry.bodyHeight = Dashboard.height(opening, store: store)
+        panel.setFrame(geometry.rect(true), display: false)
+        if dashboard == nil {
+            let content = Dashboard(owner: self)
+            dashboard = content
+            surface.addSubview(content)
+        }
+        dashboard?.isHidden = false
+        dashboard?.completion.refreshMotion()
+        dashboard?.resumePlayback()
+        dashboard?.show(opening, dropping: dropping, automatic: suggestedPage != nil)
+        focusTick()
+        surface.apply(geometry, open: true, animated: motion)
+        if !incoming.isEmpty { present(.download(incoming)) }
+        media.refresh()
+    }
+
+    func collapse(animated: Bool = true) {
+        guard expanded else { return }
+        let incoming = downloadExpiry == nil ? [] : (dashboard?.download.urls ?? [])
+        hideDownload()
+        expanded = false
+        visibilityChanged()
+        pendingLeave?.cancel()
+        if let dashboard {
+            if dashboard.page != suggestedPage {
+                switch dashboard.page {
+                case .codex, .timer, .mirror, .agenda, .devices: page = .todos
+                case .clipboard, .screenshots: page = .shelf
+                default: page = dashboard.page
+                }
+            }
+            suggestedPage = nil
+            previousDropPage = nil
+            dashboard.clearChats()
+            if dashboard.page.isHistory || dashboard.page == .mirror || dashboard.page == .agenda || dashboard.page == .devices { dashboard.show(page) }
+            dashboard.progress.active = false
+            dashboard.endFocus()
+            dashboard.isHidden = true
+        }
+        if !incoming.isEmpty && panel.onDesktop {
+            present(.download(incoming))
+        } else {
+            compact(animated: animated && motion)
+        }
+    }
+
+    func offerDownloads(_ files: [URL]) {
+        guard !closed, panel.onDesktop else { return }
+        let current = expanded ? dashboard?.download : surface.download
+        var seen = Set<URL>()
+        let batch = (queuedDownloads + files).filter { seen.insert($0).inserted }
+        guard !batch.isEmpty else { return }
+        downloadRetry?.cancel()
+        if menuActive || dropping || draggingOut || current?.busy == true ||
+            (expanded && (dashboard?.progress.isScrubbing == true || dashboard?.join.isHidden == false)) ||
+            (!expanded && dismissNotice != nil && !surface.hasDownload) {
+            queuedDownloads = Array(batch.suffix(128))
+            let job = DispatchWorkItem { [weak self] in self?.offerDownloads([]) }
+            downloadRetry = job
+            DispatchQueue.main.asyncAfter(deadline: .now()+1, execute: job)
+            return
+        }
+        queuedDownloads.removeAll()
+        let existing = (current?.urls ?? []).filter { seen.insert($0).inserted }
+        present(.download(Array((existing + batch).suffix(128))))
+    }
+
+    private func expireDownload(after delay: Double) {
+        downloadExpiry?.cancel()
+        let job = DispatchWorkItem { [weak self] in
+            guard let self, !self.closed else { return }
+            let handle = self.expanded ? self.dashboard?.download : self.surface.download
+            guard let handle, !handle.isHidden else { return }
+            if self.draggingOut || handle.busy {
+                self.expireDownload(after: 1)
+            } else { self.hideDownload() }
+        }
+        downloadExpiry = job
+        DispatchQueue.main.asyncAfter(deadline: .now()+delay, execute: job)
+    }
+
+    func hideDownload() {
+        downloadExpiry?.cancel()
+        downloadExpiry = nil
+        dashboard?.hideDownload()
+        if surface.hasDownload && !expanded && !closed {
+            compact(animated: motion && panel.onDesktop)
+        }
+    }
+
+    func cancelDownloads() {
+        downloadRetry?.cancel()
+        downloadRetry = nil
+        queuedDownloads.removeAll()
+        hideDownload()
+    }
+
+    func takePendingDownloads() -> [URL] {
+        let active = expanded ? dashboard?.download.urls : surface.download?.urls
+        let files = queuedDownloads + (downloadExpiry == nil ? [] : active ?? [])
+        if !files.isEmpty { cancelDownloads() }
+        return files
+    }
+
+    func present(_ notice: IslandNotice) {
+        guard !closed, panel.onDesktop else { return }
+        if draggingOut && (surface.hasDownload || dashboard?.download.isHidden == false) { return }
+        if case .screenshot = notice {
+            guard !expanded, !surface.hasDownload, dismissNotice == nil || previewingScreenshot else { return }
+            previewingScreenshot = true
+        } else { previewingScreenshot = false }
+        let files = notice.downloads
+        if !files.isEmpty { expireDownload(after: 7) }
+        if expanded {
+            if dashboard?.progress.isScrubbing == false {
+                dashboard?.notice(files.isEmpty ? notice.summary : notice.title, meeting: notice.meeting, files: files)
+            }
+            return
+        }
+        if case .agenda = notice { previewingAgenda = true } else { previewingAgenda = false }
+        shrink?.cancel()
+        dismissNotice?.cancel()
+        panel.setFrame(geometry.noticeRect, display: false)
+        surface.apply(geometry, open: false, animated: motion, notice: notice)
+        if !files.isEmpty {
+            pendingHover?.cancel()
+            dismissNotice = nil
+            return
+        }
+        let dismiss = DispatchWorkItem { [weak self] in
+            guard let self, !self.closed, !self.expanded else { return }
+            self.dismissNotice = nil
+            self.previewingScreenshot = false
+            self.previewingAgenda = false
+            self.compact(animated: self.motion && self.panel.onDesktop)
+        }
+        dismissNotice = dismiss
+        let duration: TimeInterval = notice.meeting != nil ? 10 : (previewingScreenshot ? 2 : 3)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: dismiss)
+    }
+
+    private func compact(animated animate: Bool) {
+        if animate { surface.apply(geometry, open: false, animated: true) }
+        let job = DispatchWorkItem { [weak self] in
+            guard let self, !self.expanded, !self.closed else { return }
+            self.panel.setFrame(self.geometry.rect(false), display: false)
+            self.surface.apply(self.geometry, open: false, animated: false)
+            if self.containsPointer(false) { self.entered() }
+        }
+        shrink = job
+        if animate { DispatchQueue.main.asyncAfter(deadline: .now()+0.17, execute: job) }
+        else { job.perform() }
+    }
+
+    func togglePin() {
+        pinned.toggle()
+        dashboard?.pin.update(pinned: pinned)
+        checkLeave()
+    }
+
+    func beginDrop() {
+        guard !dropping else { return }
+        dropping = true
+        // A cancelled drag restores the old page and never consumes a hint.
+        // Keep a live editor or camera session intact while accepting the file.
+        if expanded, let board = dashboard, board.typing || board.page == .mirror || board.progress.isScrubbing { return }
+        previousDropPage = expanded ? dashboard?.page : page
+        open(.shelf)
+    }
+
+    func finishDrop(_ urls: [URL]) {
+        guard dropping else { return }
+        dropping = false
+        let previous = previousDropPage
+        previousDropPage = nil
+        if !urls.isEmpty {
+            let oldCount = store.files.count
+            store.park(urls)
+            if oldCount + urls.count > ShelfLogic.maxItems {
+                dashboard?.notice("最多暂存 \(ShelfLogic.maxItems) 项")
+            }
+        } else if let previous, dashboard?.page == .shelf {
+            dashboard?.show(previous)
+        }
+        checkLeave()
+    }
+
+    func revealShelf() {
+        page = .shelf
+        if expanded && dashboard?.typing != true { dashboard?.show(.shelf) }
+    }
+
+    func share(_ urls: [URL], screenshot: ScreenshotExport? = nil) {
+        store.airDrop.send(urls, screenshot: screenshot) { [weak self] message in
+            self?.present(.shareIssue(message))
+        }
+    }
+
+    func showMenu() {
+        menuActive = true
+        defer { menuActive = false; checkLeave() }
+        let menu = makeOptionsMenu()
+        menu.popUp(positioning: nil, at: .init(x: surface.bounds.width-46, y: expanded ? geometry.inset+118 : 26), in: surface)
+    }
+
+    func makeOptionsMenu() -> NSMenu {
+        let menu = NSMenu()
+        func item(_ title: String, _ action: Selector) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            i.target = self
+            menu.addItem(i)
+            return i
+        }
+        if store.agenda.enabled { _ = item("停止读取日历和提醒", #selector(disableAgenda)) }
+        if let reminders = store.reminders {
+            let sync = item("同步到提醒事项「今天」", #selector(toggleReminders))
+            sync.state = reminders.enabled ? .on : .off
+            if reminders.enabled { _ = item("立即同步提醒事项", #selector(syncNow)) }
+        }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        item("拖出成功后移除暂存", #selector(toggleRemove)).state = store.removeAfterDrop ? .on : .off
+        _ = item("清空文件暂存（保留原文件）", #selector(clear))
+        if store.windows.hasPins { _ = item("关闭全部贴图", #selector(closePins)) }
+        item("复制图片时短暂预览", #selector(togglePreview)).state = store.clipboard.showPreview ? .on : .off
+        menu.addItem(.separator())
+        _ = item("蓝牙设备", #selector(showDevices))
+        let meter = item("实时音柱", #selector(toggleRhythm))
+        meter.state = media.rhythmEnabled ? .on : .off
+        meter.toolTip = "仅分析当前播放器的输出，在本机计算五个频段的强度"
+        if media.rhythmEnabled { _ = item("系统音频权限…", #selector(audioSettings)) }
+        let mode = item("使用系统媒体键", #selector(toggleMode))
+        mode.state = UserDefaults.standard.bool(forKey: Media.keyMode) ? .on : .off
+        mode.toolTip = "当前播放器未响应时可尝试此模式，可能需要辅助功能权限"
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "退出 Nook", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        return menu
+    }
+    func newTodo() { open(.todos); dashboard?.focus() }
+    @objc private func showDevices() { open(.devices) }
+    @objc private func disableAgenda() { store.agenda.disable() }
+    @objc private func clear() { store.emptyShelf() }
+    @objc private func closePins() { store.windows.closePins() }
+    func showShelfMenu(_ menu: NSMenu, event: NSEvent, in view: NSView) {
+        menuActive = true
+        defer { menuActive = false; checkLeave() }
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+    @objc private func togglePreview() { store.clipboard.showPreview.toggle() }
+    @objc private func toggleRemove() { store.removeAfterDrop.toggle() }
+    @objc private func toggleReminders() { store.reminders?.enabled.toggle(); dashboard?.reload() }
+    @objc private func syncNow() { store.reminders?.run(explicit: true) }
+    @objc private func toggleRhythm() { media.rhythmEnabled.toggle() }
+    @objc private func audioSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+    @objc private func toggleMode() {
+        let pref = UserDefaults.standard
+        pref.set(!pref.bool(forKey: Media.keyMode), forKey: Media.keyMode)
+    }
+}

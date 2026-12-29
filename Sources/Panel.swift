@@ -1,0 +1,145 @@
+import AppKit
+
+// Adapted from poshak2004/island (MIT), IslandPanel and DisplayGeometry.
+// Keep one panel per display, including displays at negative desktop coordinates.
+struct Geometry: Equatable {
+    let screen: CGRect
+    let centerX: CGFloat
+    let cutout: CGFloat
+    let bar: CGFloat
+    var bodyHeight: CGFloat = 180
+
+    init(screen: CGRect, menu: CGFloat, safe: CGFloat, left: CGFloat?, right: CGFloat?) {
+        self.screen = screen
+        if safe > 0 {
+            // The auxiliary areas can end on half points on Retina displays.
+            if let left, let right, left > 0, right > 0, left + right < screen.width {
+                cutout = screen.width - left - right
+                let axis = screen.minX + left + cutout / 2
+                centerX = (axis * 2).rounded() / 2
+            } else {
+                // During display changes AppKit can briefly omit the auxiliary areas.
+                cutout = 256
+                centerX = screen.midX
+            }
+            bar = safe
+        } else {
+            centerX = screen.midX
+            cutout = 0
+            bar = (22...50).contains(menu) ? menu : 28
+        }
+    }
+
+    init(_ display: NSScreen) {
+        self.init(screen: display.frame, menu: display.frame.maxY - display.visibleFrame.maxY,
+                  safe: display.safeAreaInsets.top, left: display.auxiliaryTopLeftArea?.width,
+                  right: display.auxiliaryTopRightArea?.width)
+    }
+
+    var notched: Bool { cutout > 0 }
+    var inset: CGFloat { notched ? bar : 0 }
+    // NSWindow snaps its origin to whole points. Round the left edge outward
+    // and mirror it about the camera axis so both edges land on whole points.
+    private func centeredWidth(_ minimum: CGFloat) -> CGFloat {
+        2 * (centerX - floor(centerX - minimum / 2))
+    }
+
+    var compact: CGSize {
+        CGSize(width: centeredWidth(notched ? cutout + 112 : 156),
+               height: notched ? bar + 3 : min(34, max(26, bar)))
+    }
+    var bottomRadius: CGFloat { 36 }
+
+    var full: CGSize { CGSize(width: max(centeredWidth(392), compact.width), height: inset + bodyHeight) }
+
+    var noticeRect: CGRect {
+        let width = max(centeredWidth(310), compact.width)
+        let height = inset + 60
+        return CGRect(x: centerX-width/2, y: screen.maxY-height, width: width, height: height)
+    }
+
+    func rect(_ expanded: Bool) -> CGRect {
+        let size = expanded ? full : compact
+        return CGRect(x: centerX - size.width / 2, y: screen.maxY - size.height,
+                      width: size.width, height: size.height)
+    }
+}
+
+final class IslandPanel: NSPanel {
+    weak var island: Island?
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    init(_ frame: CGRect) {
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        // Transient panels leave the thumbnail strip clear in Mission Control.
+        // Follow ordinary desktops and let WindowServer exclude each panel from
+        // full-screen Spaces, even when the island is pinned or the menu bar appears.
+        collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenNone,
+                              .fullScreenDisallowsTiling, .ignoresCycle]
+        isMovable = false
+        isMovableByWindowBackground = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        isFloatingPanel = true
+        level = .init(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+        isReleasedWhenClosed = false
+        animationBehavior = .none
+        title = "Nook"
+        appearance = NSAppearance(named: .darkAqua)
+        setAccessibilityLabel("Nook 灵动岛")
+    }
+
+    var onDesktop: Bool { isVisible && isOnActiveSpace }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, let board = island?.dashboard, board.editingAgenda,
+           let editor = board.agendaEditor, (firstResponder as? NSTextView)?.hasMarkedText() != true {
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
+                if !event.isARepeat { editor.submit() }
+                return
+            }
+            if modifiers.isEmpty, event.keyCode == 53 { editor.discard(); return }
+        }
+        if let island, island.expanded, let dashboard = island.dashboard,
+           dashboard.table.canPreview, !island.draggingOut, !island.dropping {
+            let table = dashboard.table
+            if event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
+                if let index = table.index(at: event.locationInWindow), let menu = dashboard.shelfMenu(row: index) {
+                    island.showShelfMenu(menu, event: event, in: table)
+                    return
+                }
+            } else if event.type == .keyDown, event.keyCode == 49,
+                      event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty,
+                      !(firstResponder is NSTextView) {
+                let hovered = table.index(at: mouseLocationOutsideOfEventStream)
+                if let row = hovered ?? table.selectedRowIndexes.first {
+                    if !event.isARepeat { dashboard.preview(row: row) }
+                    return
+                }
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           let editor = firstResponder as? NSTextView {
+            switch event.charactersIgnoringModifiers {
+            case "v": editor.pasteAsPlainText(nil)
+            case "x": editor.cut(nil)
+            case "c": editor.copy(nil)
+            case "a": editor.selectAll(nil)
+            case "z": editor.undoManager?.undo()
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}

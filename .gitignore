@@ -1,0 +1,45 @@
+# macOS and editors
+.DS_Store
+._*
+.idea/
+.vscode/
+*.xcuserstate
+xcuserdata/
+
+# Local builds, packaging and Swift tooling
+*.app/
+*.dmg
+*.dSYM/
+*.xcarchive/
+.build/
+.swiftpm/
+DerivedData/
+/build/
+/dist/
+/.nook-*/
+*.log
+*.profraw
+
+# Per-machine signing identity, credentials and runtime data
+/.nook-bundle-id
+.env
+.env.*
+*.mobileprovision
+*.provisionprofile
+*.keychain*
+*.p12
+*.pfx
+*.cer
+*.pem
+*.key
+*.sqlite*
+*.db
+*.jsonl
+.codex/
+todos.json
+
+# Historical local checks and retired UI mockups
+/Docs/Nook-*-QA.md
+/Docs/Nook-1.13.3-Drag-Memory.md
+/Docs/immersive-player.png
+/Docs/agenda.png
