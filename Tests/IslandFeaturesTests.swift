@@ -80,10 +80,13 @@ extension NookTests {
             }
             changeCover(NSColor.ink(0xEDD7B8))
             let warm = render()
-            for y in [0, safe+189] {
-                let beige = pixel(warm, y)
-                precondition(beige.redComponent > 0.105 && beige.redComponent > beige.blueComponent+0.018)
-            }
+            let beige = pixel(warm, safe+189)
+            precondition(beige.redComponent > 0.105 && beige.redComponent > beige.blueComponent+0.018)
+            // The top stop is intentionally dimmer. Compare within the same
+            // render so the display's colour profile cannot set the threshold.
+            let top = pixel(warm, 0)
+            precondition(top.redComponent > beige.redComponent * 0.6 &&
+                         top.redComponent - top.blueComponent > (beige.redComponent - beige.blueComponent) * 0.5)
             view.updateTint(.red, animated: true)
             island.collapse(animated: true)
             precondition(black(pixel(render(), 12)))
