@@ -9,13 +9,14 @@ struct HeadsetCharge: Equatable {
 final class ChargeView: Canvas {
     private let compact: Bool
     var onPress: (() -> Void)?
+    var onOutputs: (() -> Void)?
     var emptyCenter = false { didSet { if oldValue != emptyCenter { needsDisplay = true } } }
     var charge: HeadsetCharge? {
         didSet {
             guard charge != oldValue else { return }
             isHidden = charge == nil
             let description = charge.map { "\($0.name) · \($0.level)%" }
-            toolTip = compact ? nil : description.map { $0 + " · 查看蓝牙设备" }
+            toolTip = compact ? nil : description.map { $0 + " · 查看蓝牙设备，右键切换声音输出" }
             setAccessibilityLabel(description)
             needsDisplay = true
         }
@@ -34,7 +35,12 @@ final class ChargeView: Canvas {
         if !compact { addCursorRect(bounds, cursor: .pointingHand) }
     }
     override func mouseDown(with event: NSEvent) {
-        if !compact { onPress?() }
+        if !compact {
+            if event.modifierFlags.contains(.control) { onOutputs?() } else { onPress?() }
+        }
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        onOutputs?()
     }
     override func accessibilityPerformPress() -> Bool {
         guard !compact, !isHidden, let onPress else { return false }

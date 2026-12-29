@@ -51,6 +51,9 @@ final class Store: NSObject {
     var smartHover: Bool {
         didSet { preferences?.set(!smartHover, forKey: "disableSmartHover") }
     }
+    var swipeTabs: Bool {
+        didSet { preferences?.set(!swipeTabs, forKey: "disableTabSwipe") }
+    }
     var removeAfterDrop: Bool {
         didSet { preferences?.set(!removeAfterDrop, forKey: "keepDroppedFiles") }
     }
@@ -67,6 +70,9 @@ final class Store: NSObject {
         reminders = ReminderSync(store: self, defaults: preferences, backend: backend)
     }
     private let file: URL
+    lazy var lyrics = LyricLibrary(folder: file.deletingLastPathComponent().appendingPathComponent("Lyrics"),
+                                    defaults: preferences)
+    lazy var groups = FileGroups(file: file.deletingLastPathComponent().appendingPathComponent("groups.json"))
     // Views on different displays may be hidden during a change. Keep only
     // revision numbers in their render keys, never a second copy of the list.
     private(set) var taskRevision: UInt = 0
@@ -93,6 +99,7 @@ final class Store: NSObject {
         self.agenda = agenda ?? Agenda(defaults: defaults)
         preferences = defaults
         smartHover = defaults?.bool(forKey: "disableSmartHover") != true
+        swipeTabs = defaults?.bool(forKey: "disableTabSwipe") != true
         removeAfterDrop = defaults?.bool(forKey: "keepDroppedFiles") != true
         clipboard = ClipboardHistory(defaults: defaults)
         focus = FocusClock(defaults: defaults)
@@ -211,6 +218,10 @@ final class Store: NSObject {
     }
 
     private func updatePaths(from old: URL, to new: URL) {
+        if !groups.moved(from: old, to: new) {
+            NotificationCenter.default.post(name: FileGroups.warning, object: self,
+                                            userInfo: ["message": "工作组路径更新失败"])
+        }
         let prefix = old.path + "/"
         // Preserve identities for active drags. A folder rename also moves its children.
         var seen = Set<String>()
@@ -225,9 +236,9 @@ final class Store: NSObject {
         }
     }
 
-    func park(_ urls: [URL]) {
+    func park(_ urls: [URL], reveal: Bool = true) {
         files = ShelfLogic.adding(urls, to: files)
-        announce(parked: true)
+        announce(parked: reveal)
     }
 
     func removeFile(_ id: UUID) {

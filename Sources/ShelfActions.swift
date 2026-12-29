@@ -1,7 +1,7 @@
 import AppKit
 import UniformTypeIdentifiers
 
-private final class ShelfAction: NSMenuItem {
+final class ShelfAction: NSMenuItem {
     private let perform: () -> Void
     init(_ title: String, icon: String, perform: @escaping () -> Void) {
         self.perform = perform
@@ -100,6 +100,15 @@ extension Dashboard {
             if store.processingFiles {
                 menu.addItem(withTitle: "正在处理文件…", action: nil, keyEquivalent: "")
                 return menu
+            }
+            menu.addItem(ShelfAction("将所选 \(count) 项存为工作组…", icon: "folder.badge.plus") { [weak self] in
+                self?.nameGroup(items.map(\.url))
+            })
+            if count == 1, let item = items.first, item.url.pathExtension.lowercased() == "lrc", media.track != Track() {
+                let song = media.track
+                menu.addItem(ShelfAction("设为当前歌曲的歌词", icon: "text.quote") { [weak self] in
+                    self?.island?.setLyrics(song, item.url)
+                })
             }
             if count == 1, let item = items.first, FileAction.extractionName(item.url) != nil {
                 let extract = ShelfAction("解压到暂存", icon: "archivebox") { [weak self] in

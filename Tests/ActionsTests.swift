@@ -248,7 +248,7 @@ extension NookTests {
         store.charge = nil
         precondition(board.chargeBadge.isHidden && compact.battery.isHidden)
         island.collapse(animated:false)
-        print("PASS — async rename, menu selection, headset samples, mirrored slots and shared passive cover")
+        print("PASS — async rename, menu selection, headset samples, mirrored slots, passive compact cover and rounded corners")
 
         let zoom = URL(string:"https://us02web.zoom.us/j/123456?pwd=Example")!
         let meet = URL(string:"https://meeting.tencent.com/dm/Room")!

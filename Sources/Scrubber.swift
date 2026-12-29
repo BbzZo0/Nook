@@ -12,7 +12,9 @@ final class Scrubber: Canvas {
     private var hovered = false
     private var clock = PlaybackTime()
     private var revision: UInt = 0
-    private var preview: TimeInterval?
+    private(set) var preview: TimeInterval?
+    private var lastX: CGFloat = 0
+    private var fineDrag = false
     var isScrubbing: Bool { preview != nil }
     var onPreview: ((String?) -> Void)?
     var onSeek: ((TimeInterval, UInt) -> Void)?
@@ -40,6 +42,7 @@ final class Scrubber: Canvas {
         [rail, fill, handle].forEach { layer?.addSublayer($0) }
         setAccessibilityRole(.slider)
         setAccessibilityLabel("播放进度")
+        setAccessibilityHelp("拖动预览进度与歌词，按住 Option 可精调")
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -116,6 +119,7 @@ final class Scrubber: Canvas {
     override func mouseExited(with event: NSEvent) { hovered = false; render() }
     override func mouseDown(with event: NSEvent) {
         guard active, clock.seekable, !event.modifierFlags.contains(.control) else { super.mouseDown(with: event); return }
+        fineDrag = false
         move(to: event)
     }
     override func mouseDragged(with event: NSEvent) { if isScrubbing { move(to: event) } }
@@ -123,15 +127,30 @@ final class Scrubber: Canvas {
         guard isScrubbing else { return }
         move(to: event)
         let target = preview
-        cancelScrub()
+        preview = nil
+        // Commit before restoring the live lyric, avoiding a flash of the previous line.
         if let target { onSeek?(target, revision) }
+        onPreview?(nil)
         render()
     }
 
     private func move(to event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let fraction = min(1, max(0, (point.x - inset) / (bounds.width - 2 * inset)))
-        let seconds = clock.duration * fraction
+        let width = bounds.width - 2 * inset
+        guard width > 0 else { return }
+        let fine = event.modifierFlags.contains(.option)
+        // Once precision mode is used, continue relative to the last point
+        // even when Option is released. Never jump back under the pointer.
+        fineDrag = fineDrag || fine
+        let seconds: Double
+        if let preview, fineDrag {
+            let speed = clock.duration / width / (fine ? 8 : 1)
+            seconds = min(clock.duration, max(0, preview + (point.x - lastX) * speed))
+        } else {
+            seconds = clock.duration * min(1, max(0, (point.x - inset) / width))
+        }
+        lastX = point.x
+        guard preview != seconds else { return }
         preview = seconds
         onPreview?(Self.format(seconds) + "  /  " + Self.format(clock.duration))
         render()

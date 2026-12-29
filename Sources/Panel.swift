@@ -67,6 +67,7 @@ struct Geometry: Equatable {
 
 final class IslandPanel: NSPanel {
     weak var island: Island?
+    private var swipe = TabSwipe()
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
@@ -97,7 +98,24 @@ final class IslandPanel: NSPanel {
     var onDesktop: Bool { isVisible && isOnActiveSpace }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, let board = island?.dashboard, board.editingAgenda,
+        if event.type == .scrollWheel, let island, island.expanded, let board = island.dashboard {
+            let point = board.convert(event.locationInWindow, from: nil)
+            let eligible = board.search == nil && event.hasPreciseScrollingDeltas && event.momentumPhase.isEmpty &&
+                event.modifierFlags.intersection([.control, .shift, .option, .command]).isEmpty &&
+                !(firstResponder is NSTextView) && island.canSwipe(at: point)
+            if let target = swipe.move(x: event.scrollingDeltaX, y: event.scrollingDeltaY,
+                                       phase: event.phase, eligible: eligible, from: board.page) {
+                board.show(target)
+                return
+            }
+        }
+        if event.type == .keyDown, let board = island?.dashboard, board.holdingResult, event.keyCode == 53 {
+            board.holdingResult = false
+            board.endFocus()
+            island?.checkLeave()
+            return
+        }
+        if event.type == .keyDown, let board = island?.dashboard, board.search == nil, board.editingAgenda,
            let editor = board.agendaEditor, (firstResponder as? NSTextView)?.hasMarkedText() != true {
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
@@ -128,6 +146,11 @@ final class IslandPanel: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           event.charactersIgnoringModifiers == "f", island?.expanded == true {
+            island?.showSearch()
+            return true
+        }
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            let editor = firstResponder as? NSTextView {
             switch event.charactersIgnoringModifiers {

@@ -1,6 +1,6 @@
 import AppKit
 
-/// Shared display-only thumbnail. Leave clicks to the surrounding panel.
+/// The compact thumbnail stays passive. Only an expanded dashboard owns actions.
 final class ArtworkView: Canvas {
     private let photo = CALayer()
     private(set) var image: CGImage?
@@ -14,7 +14,41 @@ final class ArtworkView: Canvas {
         layer?.addSublayer(photo)
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    weak var musicOwner: Dashboard?
+    private var pressedRevision: UInt?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard musicOwner != nil, image != nil, let hit = super.hitTest(point),
+              NSBezierPath(roundedRect: frame, xRadius: frame.width*0.19, yRadius: frame.height*0.19).contains(point)
+        else { return nil }
+        return hit
+    }
+    override func resetCursorRects() {
+        if musicOwner != nil, image != nil { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { rightMouseDown(with: event) }
+        else { pressedRevision = musicOwner?.media.itemRevision }
+    }
+    override func mouseUp(with event: NSEvent) {
+        defer { pressedRevision = nil }
+        guard let pressedRevision, pressedRevision == musicOwner?.media.itemRevision,
+              bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        _ = accessibilityPerformPress()
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        pressedRevision = nil
+        musicOwner?.chooseOutput(from: self)
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard let owner = musicOwner, owner.island?.expanded == true, image != nil else { return false }
+        if let player = owner.media.runningPlayer() {
+            if NSApp.isActive { NSApp.yieldActivation(to: player) }
+            if player.activate(options: []) { return true }
+        }
+        if !owner.showingNotice { owner.notice("暂时无法打开当前播放器") }
+        return false
+    }
 
     override func layout() {
         super.layout()
@@ -64,6 +98,14 @@ final class ArtworkView: Canvas {
             photo.add(arrive, forKey: "arrival")
         } else {
             finishTransition()
+        }
+        if musicOwner != nil, (value == nil) != (image == nil) {
+            pressedRevision = nil
+            toolTip = value == nil ? nil : "返回播放器 · 右键切换声音输出"
+            setAccessibilityElement(value != nil)
+            setAccessibilityRole(.button)
+            setAccessibilityLabel("返回当前播放器")
+            window?.invalidateCursorRects(for: self)
         }
         image = value
         photo.contents = value

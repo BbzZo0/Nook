@@ -5,13 +5,14 @@ final class RecognitionJob {
     private let process = Process()
     private var cancelled = false
 
-    func start(_ data: Data, completion: @escaping (String?) -> Void) {
+    func start(_ data: Data, searching: Bool = false, completion: @escaping (String?) -> Void) {
         #if TESTING
         let directory = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
         #else
         let directory = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
         #endif
         process.executableURL = directory.appendingPathComponent("NookOCR")
+        if searching { process.arguments = ["--search"] }
         let input = Pipe(), output = Pipe()
         process.standardInput = input
         process.standardOutput = output

@@ -9,7 +9,7 @@ enum CodexActivity: String {
     /// Use explicit status fields and still-open request types only. A slow
     /// command, a gap between events or an unread message is not a request.
     static func read(_ file: URL) -> [String: CodexActivity]? {
-        guard let db = codexDatabase(file) else { return nil }
+        guard let db = readOnlyDatabase(file) else { return nil }
         defer { sqlite3_close(db) }
         let sql = """
             SELECT thread_id, turn_id, status FROM thread_turns

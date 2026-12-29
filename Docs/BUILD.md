@@ -30,6 +30,12 @@ open ./Nook.app
 
 普通构建写入项目根目录。已有应用的签名身份或标识不匹配时，脚本会停止替换。公开版标识为 `local.nook.desktop`。升级已有私人构建时，根目录的 `.nook-bundle-id` 可保留旧标识。此文件仅供默认本机构建使用，不随源码分发。设置和系统权限可能按标识与签名区分。两种构建共用 `~/Library/Application Support/Nook/todos.json`。
 
+## 发布签名更新包
+
+维护者在发布机上运行 `xcrun swift Scripts/SignUpdate.swift --init`，首次生成 Ed25519 密钥，之后只输出已有公钥。私钥保存在 `~/.config/nook-release/ed25519.key`，请在仓库外安全备份，切勿上传。发布用公钥必须与已安装客户端的 `NookUpdatePublicKey` 一致。分支项目需要改用自己的公钥、应用标识和发布仓库地址。
+
+提高版本号和构建号后先运行 `./Scripts/package.sh`，再运行 `./Scripts/package-update.sh`。后者检查公开构建的身份和公钥并生成 `dist/Nook-版本-架构.zip` 与同名 `.zip.sig`。将两者随 DMG 一起添加到对应 GitHub Release，标签格式为 `v主版本.次版本.修订号`。脚本不会上传。客户端从公开发布订阅读取数字版本标签，包含使用该格式的预览版。签名校验独立于 Apple 的代码签名和公证流程。
+
 ## DMG 预览版
 
 将磁盘映像和对应的 `.sha256` 文件放入同一文件夹。在该目录中核对 SHA-256，示例使用本版文件名。

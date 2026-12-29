@@ -1,21 +1,6 @@
 import Foundation
 import SQLite3
 
-func codexDatabase(_ url: URL, immutable: Bool = false) -> OpaquePointer? {
-    var db: OpaquePointer?
-    let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW
-    // macOS exposes /private/var as /var. Canonicalize the parent while
-    // still refusing to open a database that is itself a symbolic link.
-    guard let parent = realpath(url.deletingLastPathComponent().path, nil) else { return nil }
-    defer { free(parent) }
-    let path = String(cString: parent) + "/" + url.lastPathComponent
-    let target = immutable ? URL(fileURLWithPath: path).absoluteString + "?mode=ro&immutable=1" : path
-    let result = sqlite3_open_v2(target, &db, immutable ? (flags | SQLITE_OPEN_URI) : flags, nil)
-    guard result == SQLITE_OK else { sqlite3_close(db); return nil }
-    sqlite3_busy_timeout(db, 120)
-    return db
-}
-
 struct CodexCompletion: Equatable {
     let thread: String
     let turn: String
@@ -33,7 +18,7 @@ struct CompletionCursor {
     }
 
     mutating func read(_ url: URL) -> [CodexCompletion]? {
-        guard let db = codexDatabase(url) else { return nil }
+        guard let db = readOnlyDatabase(url) else { return nil }
         defer { sqlite3_close(db) }
         let sql = """
             SELECT turn_id, completed_at, thread_id FROM thread_turns

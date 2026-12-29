@@ -35,6 +35,11 @@ final class Surface: Canvas {
     private var transitionStart: CGPath?
     private var rim: GlassRim?
     private var banner: NoticeView?
+    func adjustLevel(_ level: SystemLevel, animated: Bool) -> Bool {
+        guard banner?.showingLevel == true else { return false }
+        banner?.adjust(level, animated: animated)
+        return true
+    }
     var download: DownloadHandle? { banner?.download }
     var hasDownload: Bool { download?.isHidden == false }
     var hasMeeting: Bool { banner?.join.link != nil }
@@ -83,10 +88,13 @@ final class Surface: Canvas {
               sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
         else { return [] }
         island?.beginDrop()
+        island?.dashboard?.empty.highlight(at: sender.draggingLocation)
         return .copy
     }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        island?.dropping == true ? .copy : []
+        guard let island, island.dropping else { return [] }
+        island.dashboard?.empty.highlight(at: sender.draggingLocation)
+        return .copy
     }
     override func draggingExited(_ sender: NSDraggingInfo?) { island?.finishDrop([]) }
     override func draggingEnded(_ sender: NSDraggingInfo) { island?.finishDrop([]) }
@@ -94,7 +102,7 @@ final class Surface: Canvas {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let urls = (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter(\.isFileURL)
-        island?.finishDrop(urls)
+        island?.finishDrop(urls, at: sender.draggingLocation)
         return !urls.isEmpty
     }
 
@@ -314,7 +322,7 @@ final class Island: NSObject {
     }
 
     func syncDevices() {
-        let visible = !closed && expanded && dashboard?.page == .devices &&
+        let visible = !closed && expanded && dashboard?.search == nil && dashboard?.page == .devices &&
             panel.onDesktop && panel.occlusionState.contains(.visible)
         store.bluetooth.setVisible(visible, for: self)
     }
@@ -322,6 +330,7 @@ final class Island: NSObject {
     @objc private func visibilityChanged() {
         if dashboard?.page == .devices { syncDevices() }
         let visible = panel.onDesktop && panel.occlusionState.contains(.visible)
+        if visible && expanded { dashboard?.lyric.sync() } else { dashboard?.lyric.stop() }
         if !visible {
             surface.capsule.cover.finishTransition()
             dashboard?.cover.finishTransition()
@@ -341,10 +350,13 @@ final class Island: NSObject {
     func tearDown() {
         guard !closed else { return }
         closed = true
+        dashboard?.endSearch(restoreFocus: false)
         syncDevices()
         dashboard?.stopMirror()
         cancelDownloads()
         levelsChanged = nil
+        dashboard?.lyric.stop()
+        if let line = dashboard?.lyric { store.lyrics.close(line) }
         dashboard?.progress.active = false
         pendingHover?.cancel()
         pendingLeave?.cancel()
@@ -379,11 +391,14 @@ final class Island: NSObject {
     }
 
     @objc private func resigned() {
+        dashboard?.holdingResult = false
+        dashboard?.endSearch(restoreFocus: false)
         dashboard?.entry.updateHint(focused: false)
         checkLeave()
     }
 
     func entered() {
+        dashboard?.holdingResult = false
         pendingLeave?.cancel()
         pendingHover?.cancel()
         guard !expanded, !closed, panel.onDesktop, !surface.hasDownload, !draggingOut else { return }
@@ -431,7 +446,7 @@ final class Island: NSObject {
                   !(self.dashboard?.page == .agenda && self.store.agenda.state == .requesting),
                   !(self.dashboard?.editingAgenda == true && (self.dashboard?.agendaEditor?.choosing == true ||
                                                              self.dashboard?.agendaEditor?.saving == true)),
-                  !(self.panel.isKeyWindow && self.dashboard?.typing == true)
+                  !(self.panel.isKeyWindow && (self.dashboard?.typing == true || self.dashboard?.holdingResult == true))
             else { return }
             self.collapse()
         }
@@ -481,7 +496,15 @@ final class Island: NSObject {
         focusTick()
         surface.apply(geometry, open: true, animated: motion)
         if !incoming.isEmpty { present(.download(incoming)) }
-        media.refresh()
+        if panel.isVisible { media.refresh() }
+    }
+
+    func canSwipe(at point: CGPoint) -> Bool {
+        guard expanded, store.swipeTabs, !draggingOut, !dropping, !menuActive,
+              let board = dashboard, !board.typing, !board.progress.isScrubbing,
+              board.bounds.contains(point), point.y < board.tabs.frame.maxY + board.lyricHeight,
+              !board.progress.frame.offsetBy(dx: 0, dy: board.lyricHeight).contains(point) else { return false }
+        return board.page.isLocalList || board.page == .codex || board.page == .agenda
     }
 
     func collapse(animated: Bool = true) {
@@ -489,6 +512,9 @@ final class Island: NSObject {
         let incoming = downloadExpiry == nil ? [] : (dashboard?.download.urls ?? [])
         hideDownload()
         expanded = false
+        dashboard?.holdingResult = false
+        dashboard?.endSearch(restoreFocus: false)
+        if let line = dashboard?.lyric { store.lyrics.close(line) }
         visibilityChanged()
         pendingLeave?.cancel()
         if let dashboard {
@@ -501,6 +527,8 @@ final class Island: NSObject {
             }
             suggestedPage = nil
             previousDropPage = nil
+            dashboard.hideLevel()
+            dashboard.track.stopReveal()
             dashboard.clearChats()
             if dashboard.page.isHistory || dashboard.page == .mirror || dashboard.page == .agenda || dashboard.page == .devices { dashboard.show(page) }
             dashboard.progress.active = false
@@ -575,6 +603,15 @@ final class Island: NSObject {
     func present(_ notice: IslandNotice) {
         guard !closed, panel.onDesktop else { return }
         if draggingOut && (surface.hasDownload || dashboard?.download.isHidden == false) { return }
+        var adjusting = false
+        var isLevel = false
+        if case .level(let level) = notice {
+            guard !dropping, !draggingOut, !menuActive, !surface.hasDownload else { return }
+            if expanded { dashboard?.showLevel(level, animated: motion); return }
+            adjusting = surface.adjustLevel(level, animated: motion)
+            guard adjusting || dismissNotice == nil else { return }
+            isLevel = true
+        }
         if case .screenshot = notice {
             guard !expanded, !surface.hasDownload, dismissNotice == nil || previewingScreenshot else { return }
             previewingScreenshot = true
@@ -590,8 +627,10 @@ final class Island: NSObject {
         if case .agenda = notice { previewingAgenda = true } else { previewingAgenda = false }
         shrink?.cancel()
         dismissNotice?.cancel()
-        panel.setFrame(geometry.noticeRect, display: false)
-        surface.apply(geometry, open: false, animated: motion, notice: notice)
+        if !adjusting {
+            panel.setFrame(geometry.noticeRect, display: false)
+            surface.apply(geometry, open: false, animated: motion, notice: notice)
+        }
         if !files.isEmpty {
             pendingHover?.cancel()
             dismissNotice = nil
@@ -605,7 +644,7 @@ final class Island: NSObject {
             self.compact(animated: self.motion && self.panel.onDesktop)
         }
         dismissNotice = dismiss
-        let duration: TimeInterval = notice.meeting != nil ? 10 : (previewingScreenshot ? 2 : 3)
+        let duration: TimeInterval = isLevel ? 1.15 : notice.meeting != nil ? 10 : (previewingScreenshot ? 2 : 3)
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: dismiss)
     }
 
@@ -638,12 +677,17 @@ final class Island: NSObject {
         open(.shelf)
     }
 
-    func finishDrop(_ urls: [URL]) {
+    func finishDrop(_ urls: [URL], at windowPoint: CGPoint? = nil) {
         guard dropping else { return }
         dropping = false
         let previous = previousDropPage
         previousDropPage = nil
-        if !urls.isEmpty {
+        // Only the visible, explicitly targeted secondary zone opens the picker.
+        // Recheck on mouse-up because the panel can move during a drag.
+        let send = !urls.isEmpty && previous != nil && dashboard?.page == .shelf &&
+            windowPoint.map { dashboard?.empty.highlight(at: $0) == true } == true
+        dashboard?.empty.dropping = false
+        if !urls.isEmpty && !send {
             let oldCount = store.files.count
             store.park(urls)
             if oldCount + urls.count > ShelfLogic.maxItems {
@@ -651,6 +695,13 @@ final class Island: NSObject {
             }
         } else if let previous, dashboard?.page == .shelf {
             dashboard?.show(previous)
+        }
+        if send {
+            // Let AppKit finish its drag session before presenting the native picker.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.closed else { return }
+                self.share(urls)
+            }
         }
         checkLeave()
     }
@@ -670,7 +721,7 @@ final class Island: NSObject {
         menuActive = true
         defer { menuActive = false; checkLeave() }
         let menu = makeOptionsMenu()
-        menu.popUp(positioning: nil, at: .init(x: surface.bounds.width-46, y: expanded ? geometry.inset+118 : 26), in: surface)
+        menu.popUp(positioning: nil, at: .init(x: surface.bounds.width-46, y: expanded ? geometry.inset+118+(dashboard?.lyricHeight ?? 0) : 26), in: surface)
     }
 
     func makeOptionsMenu() -> NSMenu {
@@ -681,6 +732,8 @@ final class Island: NSObject {
             menu.addItem(i)
             return i
         }
+        let search = item("全局搜索", #selector(showSearch))
+        search.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
         if store.agenda.enabled { _ = item("停止读取日历和提醒", #selector(disableAgenda)) }
         if let reminders = store.reminders {
             let sync = item("同步到提醒事项「今天」", #selector(toggleReminders))
@@ -694,6 +747,8 @@ final class Island: NSObject {
         item("复制图片时短暂预览", #selector(togglePreview)).state = store.clipboard.showPreview ? .on : .off
         menu.addItem(.separator())
         _ = item("蓝牙设备", #selector(showDevices))
+        let lyrics = menu.addItem(withTitle: "实时歌词", action: nil, keyEquivalent: "")
+        menu.setSubmenu(lyricMenu(), for: lyrics)
         let meter = item("实时音柱", #selector(toggleRhythm))
         meter.state = media.rhythmEnabled ? .on : .off
         meter.toolTip = "仅分析当前播放器的输出，在本机计算五个频段的强度"
@@ -705,11 +760,28 @@ final class Island: NSObject {
         menu.addItem(withTitle: "退出 Nook", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return menu
     }
+    @objc func showSearch() {
+        guard !closed, !dropping, !draggingOut else { return }
+        if !expanded { open(.todos) }
+        dashboard?.beginSearch()
+    }
     func newTodo() { open(.todos); dashboard?.focus() }
     @objc private func showDevices() { open(.devices) }
     @objc private func disableAgenda() { store.agenda.disable() }
     @objc private func clear() { store.emptyShelf() }
     @objc private func closePins() { store.windows.closePins() }
+    func withLyricPanel(_ action: () -> NSApplication.ModalResponse) -> NSApplication.ModalResponse {
+        let previous = menuActive
+        menuActive = true
+        defer { menuActive = previous; checkLeave() }
+        return action()
+    }
+
+    func showAnchoredMenu(_ menu: NSMenu, anchor: NSView) {
+        menuActive = true
+        defer { menuActive = false; checkLeave() }
+        menu.popUp(positioning: nil, at: CGPoint(x: 0, y: anchor.bounds.height), in: anchor)
+    }
     func showShelfMenu(_ menu: NSMenu, event: NSEvent, in view: NSView) {
         menuActive = true
         defer { menuActive = false; checkLeave() }

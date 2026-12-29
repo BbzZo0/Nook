@@ -1,10 +1,17 @@
 import AppKit
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = Store(defaults: .standard)
     private var downloads: DownloadWatch?
     private var deferredDownloads = DeferredDownloads()
     private var downloadNotices: Bool { !UserDefaults.standard.bool(forKey: "disableDownloads") }
+    private let updater = Updater()
+    private var shortcutEnabled = !UserDefaults.standard.bool(forKey: "disableSearchShortcut")
+    private var shortcutUnavailable = false
+    private lazy var searchShortcut = SearchShortcut { [weak self] in self?.toggleSearch() }
+    private let levels = SystemLevels()
+    private var showsLevels: Bool { !UserDefaults.standard.bool(forKey: "disableSystemLevels") }
     private var headphones: Headphones?
     private var persistentCharge: Bool { !UserDefaults.standard.bool(forKey: "disableCharge") }
     private var headphoneAlerts: Bool { !UserDefaults.standard.bool(forKey: "disableHeadphones") }
@@ -24,6 +31,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: "Nook 灵动岛")
         item.button?.toolTip = "Nook 灵动岛"
         statusItem = item
+        updater.changed = { [weak self] in self?.makeMenu() }
+        updater.busy = { [weak self] in
+            guard let self else { return true }
+            return self.store.processingFiles || self.islands.values.contains {
+                $0.draggingOut || $0.dropping || $0.dashboard?.typing == true ||
+                $0.dashboard?.entry.stringValue.isEmpty == false
+            }
+        }
+        updater.idle = { [weak self] in
+            guard let self else { return false }
+            return self.visible && !self.asleep && NSApp.modalWindow == nil &&
+                !self.store.focus.active && !self.store.windows.hasPins && self.store.windows.preview == nil &&
+                self.store.files.isEmpty && self.store.clipboard.items.isEmpty && self.store.clipboard.screenshots.isEmpty &&
+                self.islands.values.allSatisfy { !$0.expanded && !$0.surface.hasDownload && !$0.surface.hasMeeting }
+        }
+        updater.schedule()
         makeMenu()
         store.connectReminders()
         store.focus.onFinish = { [weak self] in self?.present($0) }
@@ -44,6 +67,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 island.surface.capsule.levels.show(value)
             }
         }
+        levels.onChange = { [weak self] level, display in
+            guard let self, self.visible, !self.asleep, self.showsLevels else { return }
+            if let display { self.islands[display]?.present(.level(level)); return }
+            let targets = self.islands.values.filter { $0.panel.onDesktop }
+            let island = targets.first { $0.geometry.screen.contains(NSEvent.mouseLocation) } ?? targets.first
+            island?.present(.level(level))
+        }
         configureAlerts()
         syncScreens()
         store.agenda.refresh(pull: true)
@@ -62,13 +92,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func sleeping() {
         asleep = true
+        searchShortcut.stop()
+        levels.stop()
+        islands.values.forEach { $0.dashboard?.lyric.stop() }
         stopDownloads()
         configureHeadphones()
         closeMirrors()
         store.clipboard.suspend()
         media.stop()
     }
-    @objc private func closeMirrors() { islands.values.forEach { $0.dismissMirror() } }
+    @objc private func closeMirrors() {
+        islands.values.forEach { $0.dashboard?.endSearch(restoreFocus: false); $0.dismissMirror() }
+    }
     @objc func woke() {
         asleep = false
         store.clipboard.start(.general)
@@ -83,11 +118,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func spaceChanged() {
         var active = false
         for island in islands.values {
-            island.dashboard?.progress.active = island.expanded && island.panel.onDesktop
+            island.dashboard?.progress.active = island.expanded && island.panel.onDesktop && island.dashboard?.search == nil
+            if island.panel.onDesktop && island.expanded { island.dashboard?.lyric.sync() }
+            else { island.dashboard?.lyric.stop() }
             island.syncDevices()
             if island.panel.onDesktop {
                 active = true
             } else {
+                island.dashboard?.endSearch(restoreFocus: false)
                 island.dismissMirror()
                 if visible && !asleep { deferredDownloads.append(island.takePendingDownloads()) }
                 if !island.pinned && !island.draggingOut && !island.dropping {
@@ -95,12 +133,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        syncShortcut(active: active)
         if visible && !asleep && downloadNotices {
             if downloads == nil { startDownloads() }
             showDownloadsIfPossible()
         } else {
             stopDownloads()
         }
+        if visible && active && !asleep && showsLevels { levels.start(Set(islands.keys)) }
+        else { levels.stop() }
         if visible && active && !asleep {
             if headphones == nil && (persistentCharge || headphoneAlerts) { configureHeadphones() }
             media.start()
@@ -219,6 +260,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         func add(_ name: String, _ selector: Selector, _ key: String = "") {
             menu.addItem(withTitle: name, action: selector, keyEquivalent: key).target = self
         }
+        add("全局搜索", #selector(openSearch))
+        menu.items.last?.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
         add("新建待办", #selector(newTask), "n")
         add("今日日程", #selector(agenda))
         add("查看暂存", #selector(files))
@@ -229,8 +272,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         add("下载完成提醒", #selector(toggleDownloads))
         menu.items.last?.state = downloadNotices ? .on : .off
+        add("音量与亮度动画", #selector(toggleLevels))
+        menu.items.last?.state = showsLevels ? .on : .off
+        add(shortcutUnavailable ? "搜索快捷键 ⇧⌘空格（不可用）" : "搜索快捷键 ⇧⌘空格", #selector(toggleShortcut))
+        menu.items.last?.state = shortcutEnabled ? .on : .off
         add("智能防误触", #selector(toggleHover))
         menu.items.last?.state = store.smartHover ? .on : .off
+        add("双指横滑切换主标签", #selector(toggleSwipe))
+        menu.items.last?.state = store.swipeTabs ? .on : .off
         add("智能场景切换", #selector(toggleScenes))
         menu.items.last?.state = store.smartScenes ? .on : .off
         add("Codex 状态与完成提醒", #selector(toggleAlerts))
@@ -242,6 +291,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if (headphoneAlerts || persistentCharge) && visible { add("查看耳机电量", #selector(showBattery)) }
         add(visible ? "隐藏灵动岛" : "显示灵动岛", #selector(toggle))
         menu.addItem(.separator())
+        updater.addItems(to: menu)
+        menu.addItem(.separator())
         menu.addItem(withTitle: "退出 Nook", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem?.menu = menu
     }
@@ -252,6 +303,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return target?.panel.onDesktop == true ? target : nil
     }
     @objc func newTask() { here()?.newTodo() }
+    @objc private func openSearch() { here()?.showSearch() }
+    private func toggleSearch() {
+        guard visible, !asleep else { return }
+        if let active = islands.values.first(where: { $0.dashboard?.search != nil }) {
+            active.dashboard?.endSearch()
+        } else { openSearch() }
+    }
+    private func syncShortcut(active: Bool) {
+        let unavailable: Bool
+        if visible && active && !asleep && shortcutEnabled {
+            unavailable = !searchShortcut.start()
+        } else {
+            searchShortcut.stop()
+            unavailable = false
+        }
+        if shortcutUnavailable != unavailable { shortcutUnavailable = unavailable; makeMenu() }
+    }
+    @objc private func toggleShortcut() {
+        shortcutEnabled.toggle()
+        UserDefaults.standard.set(!shortcutEnabled, forKey: "disableSearchShortcut")
+        syncShortcut(active: islands.values.contains { $0.panel.onDesktop })
+        makeMenu()
+    }
     @objc private func devices() { here()?.open(.devices) }
     @objc private func toggleScenes() {
         store.smartScenes.toggle()
@@ -268,8 +342,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if downloadNotices { spaceChanged() } else { stopDownloads() }
         makeMenu()
     }
+    @objc private func toggleLevels() {
+        UserDefaults.standard.set(showsLevels, forKey: "disableSystemLevels")
+        spaceChanged()
+        makeMenu()
+    }
     @objc private func toggleHover() {
         store.smartHover.toggle()
+        makeMenu()
+    }
+    @objc private func toggleSwipe() {
+        store.swipeTabs.toggle()
         makeMenu()
     }
     @objc private func toggleHeadphones() {
@@ -312,6 +395,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        searchShortcut.stop()
+        updater.stop()
+        levels.stop()
         stopDownloads()
         store.windows.closeAll()
         store.clipboard.suspend()

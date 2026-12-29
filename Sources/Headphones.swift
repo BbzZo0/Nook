@@ -7,39 +7,17 @@ struct BluetoothOutput: Equatable {
 
     // Some headsets expose separate input/output endpoints. Only count live outputs.
     static func connected() -> [BluetoothOutput]? {
-        func readIDs(_ device: AudioObjectID, _ key: AudioObjectPropertySelector,
-                     _ scope: AudioObjectPropertyScope) -> [AudioObjectID]? {
-            var address = AudioObjectPropertyAddress(mSelector: key, mScope: scope, mElement: 0)
-            var size: UInt32 = 0
-            guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr else { return nil }
-            if size == 0 { return [] }
-            var ids = [AudioObjectID](repeating: 0, count: Int(size)/4)
-            guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &ids) == noErr else { return nil }
-            return ids
-        }
-        func number(_ device: AudioObjectID, _ key: AudioObjectPropertySelector) -> UInt32 {
-            var address = AudioObjectPropertyAddress(mSelector: key, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
-            var size: UInt32 = 4, value: UInt32 = 0
-            return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr ? value : 0
-        }
-        func string(_ device: AudioObjectID, _ key: AudioObjectPropertySelector) -> String? {
-            var address = AudioObjectPropertyAddress(mSelector: key, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
-            var value: Unmanaged<CFString>?
-            var size = UInt32(MemoryLayout.size(ofValue: value))
-            guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr else { return nil }
-            return value?.takeRetainedValue() as String?
-        }
         let system = AudioObjectID(kAudioObjectSystemObject)
-        guard let devices = readIDs(system, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal) else { return nil }
-        let preferred = number(system, kAudioHardwarePropertyDefaultOutputDevice)
+        guard let devices = AudioHardware.readIDs(system, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal) else { return nil }
+        let preferred = AudioHardware.number(system, kAudioHardwarePropertyDefaultOutputDevice)
         var outputs = [BluetoothOutput]()
         for id in devices {
-            let type = number(id, kAudioDevicePropertyTransportType)
+            let type = AudioHardware.number(id, kAudioDevicePropertyTransportType)
             guard type == kAudioDeviceTransportTypeBluetooth || type == kAudioDeviceTransportTypeBluetoothLE,
-                  number(id, kAudioDevicePropertyDeviceIsAlive) != 0,
-                  readIDs(id, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput)?.isEmpty == false,
-                  let name = string(id, kAudioObjectPropertyName), !name.isEmpty else { continue }
-            let output = BluetoothOutput(name: name, uid: string(id, kAudioDevicePropertyDeviceUID) ?? name)
+                  AudioHardware.number(id, kAudioDevicePropertyDeviceIsAlive) != 0,
+                  AudioHardware.readIDs(id, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput)?.isEmpty == false,
+                  let name = AudioHardware.string(id, kAudioObjectPropertyName), !name.isEmpty else { continue }
+            let output = BluetoothOutput(name: name, uid: AudioHardware.string(id, kAudioDevicePropertyDeviceUID) ?? name)
             outputs.insert(output, at: id == preferred ? 0 : outputs.count)
         }
         return outputs

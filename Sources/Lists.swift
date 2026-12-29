@@ -213,27 +213,70 @@ final class ListRow: NSTableCellView {
 }
 
 final class EmptyView: Canvas {
-    var dropping = false { didSet { needsDisplay = true } }
+    var dropping = false {
+        didSet {
+            if !dropping { targetingAirDrop = false }
+            if oldValue != dropping { needsDisplay = true }
+        }
+    }
+    private(set) var targetingAirDrop = false
+    var airDropRect: CGRect {
+        let width = floor(bounds.width * 0.36)
+        return CGRect(x: bounds.maxX - width, y: 0, width: width, height: bounds.height).insetBy(dx: 1, dy: 1)
+    }
+
+    @discardableResult
+    func highlight(at windowPoint: NSPoint) -> Bool {
+        let point = convert(windowPoint, from: nil)
+        let share = dropping && !isHiddenOrHasHiddenAncestor && airDropRect.contains(point)
+        if share != targetingAirDrop {
+            targetingAirDrop = share
+            needsDisplay = true
+        }
+        return share
+    }
+
+    private func destination(_ name: String, icon: NSImage?, rect: CGRect, active: Bool) {
+        let shape = NSBezierPath(roundedRect: rect, xRadius: 13, yRadius: 13)
+        NSColor.white.withAlphaComponent(active ? 0.13 : 0.035).setFill()
+        shape.fill()
+        NSColor.white.withAlphaComponent(active ? 0.45 : 0.12).setStroke()
+        shape.stroke()
+        let title = NSAttributedString(string: name, attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+            .foregroundColor: active ? NSColor.mainInk : NSColor.quietInk])
+        let start = round(rect.midX - (title.size().width + 25) / 2)
+        icon?.draw(in: CGRect(x: start, y: round(rect.midY - 9), width: 18, height: 18),
+                   from: .zero, operation: .sourceOver, fraction: active ? 0.95 : 0.60,
+                   respectFlipped: true, hints: nil)
+        title.draw(at: .init(x: start + 25, y: round(rect.midY - title.size().height / 2)))
+    }
 
     override func draw(_ dirtyRect: NSRect) {
+        if dropping {
+            let shelf = CGRect(x: 1, y: 1, width: airDropRect.minX - 9, height: bounds.height - 2)
+            destination("松开暂存", icon: symbol("tray.and.arrow.down", 16, .white),
+                        rect: shelf, active: !targetingAirDrop)
+            destination("隔空投送", icon: AirDrop.glyph, rect: airDropRect, active: targetingAirDrop)
+            return
+        }
         let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 13, yRadius: 13)
-        NSColor.white.withAlphaComponent(dropping ? 0.085 : 0.025).setFill()
+        NSColor.white.withAlphaComponent(0.025).setFill()
         border.fill()
-        if !dropping { border.setLineDash([4, 4], count: 2, phase: 0) }
-        NSColor.white.withAlphaComponent(dropping ? 0.72 : 0.22).setStroke()
+        border.setLineDash([4, 4], count: 2, phase: 0)
+        NSColor.white.withAlphaComponent(0.22).setStroke()
         border.stroke()
-        let text = NSAttributedString(string: dropping ? "松开即可暂存" : "将文件或文件夹拖到这里", attributes: [
+        let text = NSAttributedString(string: "将文件或文件夹拖到这里", attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .regular),
-            .foregroundColor: dropping ? NSColor.mainInk : NSColor.quietInk])
+            .foregroundColor: NSColor.quietInk])
         text.draw(at: CGPoint(x: round(bounds.midX-text.size().width/2), y: round(bounds.midY-text.size().height/2)))
     }
 }
 
 final class FileSelection: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
-        // Keep the table style stable when switching pages. Only selected
-        // files use this highlight, even though screenshots also support drag.
-        guard view(atColumn: 0) is ListRow else { return }
+        // Search can also select a specific task or screenshot.
+        guard view(atColumn: 0) is ListRow || view(atColumn: 0) is ScreenshotRow else { return }
         NSColor.ink(0xFFFFFF, 0.125).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9).fill()
     }

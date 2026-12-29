@@ -194,6 +194,23 @@ extension NookTests {
         windows.recognition?.close()
         precondition(windows.recognition == nil)
         print("PASS — real local Vision OCR on synthetic Chinese and English text")
+        // This offscreen panel cannot own keyboard focus. Keep it open for
+        // the asynchronous scan as a focused real search would be.
+        if !island.pinned { island.togglePin() }
+        let member = local.deletingLastPathComponent().appendingPathComponent("今日计划.pdf")
+        precondition(store.groups.save("会议材料", urls: [member]) == nil)
+        island.showSearch()
+        board.search?.field.stringValue = "今日计划"
+        board.search?.refresh()
+        awaitResult(30) { board.search?.hits.first?.id == clip.id }
+        precondition(board.search?.hits.map(\.scope) == [.shots, .groups])
+        board.search?.session.update("2026", scope: .shots, immediate: true)
+        awaitResult(2) { board.search?.hits.first?.id == clip.id }
+        precondition(board.search?.session.scanStatus == nil)
+        board.search?.accept(0)
+        precondition(board.page == .screenshots && board.table.selectedRow == 0 && board.search == nil)
+        island.togglePin()
+        print("PASS — real local OCR search, reuse within session and screenshot navigation")
         menu.performActionForItem(at:menu.indexOfItem(withTitle:"贴到屏幕"))
         awaitResult(3) { !windows.pinned.isEmpty }
         let pin = windows.pinned[clip.id]!

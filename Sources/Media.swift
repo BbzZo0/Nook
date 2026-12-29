@@ -94,6 +94,18 @@ final class Media: NSObject {
     private var retry = false
     private var feed: ArtworkFeed?
     private var playerPID: pid_t?
+    /// Resolve only on press. Browser media may come from a helper PID,
+    /// in which case the reported parent bundle owns the visible windows.
+    func runningPlayer() -> NSRunningApplication? {
+        func visible(_ app: NSRunningApplication) -> Bool {
+            !app.isTerminated && app.activationPolicy == .regular && app != .current
+        }
+        if let pid = playerPID, let app = NSRunningApplication(processIdentifier: pid),
+           visible(app), sourceID == nil || app.bundleIdentifier == sourceID { return app }
+        guard let sourceID, !sourceID.isEmpty else { return nil }
+        let matches = NSRunningApplication.runningApplications(withBundleIdentifier: sourceID).filter(visible)
+        return matches.count == 1 ? matches.first : nil
+    }
     var rhythmEnabled: Bool {
         get { !UserDefaults.standard.bool(forKey: "disableRhythm") }
         set {
@@ -170,6 +182,8 @@ final class Media: NSObject {
     func receive(_ info: MediaSnapshot, allowCoverDelay: Bool = true) {
         let playerChanged = playerPID != info.pid || sourceID != (info.parent ?? info.bundle)
         let switchingPlayers = playerChanged && playerPID != nil && info.pid != nil
+        let hadArtist = hasLyricMetadata
+        hasLyricMetadata = info.artist?.isEmpty == false && info.title?.isEmpty == false
         sourceID = info.parent ?? info.bundle
         playerPID = info.pid
         let coverChanged = updateCover(info.cover, allowDelay: allowCoverDelay && !switchingPlayers)
@@ -188,7 +202,7 @@ final class Media: NSObject {
         if changed { itemRevision &+= 1 }
         let clockChanged = time != info.time
         time = info.time
-        publish(value, force: coverChanged || playerChanged)
+        publish(value, force: coverChanged || playerChanged || hadArtist != hasLyricMetadata)
         if changed || clockChanged { NotificationCenter.default.post(name: Self.timeChanged, object: self) }
     }
 
@@ -206,6 +220,7 @@ final class Media: NSObject {
     }
 
     private(set) var sourceID: String?
+    private(set) var hasLyricMetadata = false
 
     override init() {
         super.init()

@@ -114,6 +114,19 @@ extension NookTests {
         precondition(handle.accessibilityPerformPress())
         precondition(store.files.map(\.url) == [final,tagged] && island.dashboard?.page == .shelf && !surface.hasDownload)
         let board = island.dashboard!
+        testHeaderInteractions(on: island)
+        board.show(.todos)
+        island.beginDrop()
+        let zone = board.empty
+        let target = zone.convert(NSPoint(x: zone.airDropRect.midX, y: zone.airDropRect.midY), to: nil)
+        let mainZone = zone.convert(NSPoint(x: zone.bounds.midX, y: zone.bounds.midY), to: nil)
+        precondition(zone.dropping && zone.highlight(at: target))
+        precondition(!zone.highlight(at: mainZone) && !zone.targetingAirDrop)
+        precondition(!island.canSwipe(at: .init(x: 20, y: 28)))
+        island.finishDrop([])
+        precondition(board.page == .todos && !zone.dropping && !zone.targetingAirDrop)
+        precondition(!zone.highlight(at: target) && store.files.count == 2)
+        print("PASS — shelf and AirDrop targets on a notched display, cancellation restores the page")
         board.show(.todos)
         board.entry.stringValue = "preserved draft"
         board.notice("文稿.pdf", files: [tagged])
@@ -140,6 +153,19 @@ extension NookTests {
             board.notice("文稿.pdf", files: [tagged])
             board.download.airDrop.onPress?()
             precondition(sent.count == 2 && sent[1] == [tagged] && board.download.isHidden)
+            board.show(.todos)
+            island.beginDrop()
+            island.finishDrop([tagged,final], at: target)
+            island.finishDrop([tagged,final], at: target)
+            waitFor { sent.count == 3 }
+            precondition(sent.last == [tagged,final] && store.files.map(\.url) == [final,tagged])
+            precondition(!zone.dropping && board.page == .todos)
+            island.beginDrop()
+            precondition(zone.highlight(at: target))
+            island.finishDrop([tagged], at: mainZone)
+            advance(0.03)
+            precondition(!zone.targetingAirDrop && sent.count == 3 && board.page == .shelf)
+            print("PASS — multi-file drop opens the picker once, mouse-up overrides previous hover")
         }
         let n = sent.count
         var failure = ""

@@ -46,12 +46,12 @@ struct CodexIndex {
     }
 
     private func read<T>(_ query: (OpaquePointer) -> T?) -> T? {
-        guard let db = codexDatabase(file) else { return nil }
+        guard let db = readOnlyDatabase(file) else { return nil }
         let result = query(db)
         let error = sqlite3_errcode(db)
         sqlite3_close(db)
         guard result == nil, error == SQLITE_CANTOPEN || error == SQLITE_READONLY,
-              let baseline = ClosedIndex(file), let offline = codexDatabase(file, immutable: true)
+              let baseline = ClosedIndex(file), let offline = readOnlyDatabase(file, immutable: true)
         else { return result }
         let snapshot = query(offline)
         sqlite3_close(offline)

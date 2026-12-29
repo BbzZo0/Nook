@@ -123,7 +123,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     let chargeBadge = ChargeView(compact: false)
     let join = JoinButton()
     let download = DownloadHandle(frame: .zero)
-    private let track = label("", 16, .mainInk, .medium)
+    let track = HoverTitle(labelWithString: "")
     private let artist = label("", 12, .quietInk)
     let playback = PlaybackControls()
     let progress = Scrubber(frame: .zero)
@@ -139,7 +139,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     let today = TodayButton()
     private let plus = ActionButton("添加待办", "plus", 14, .quietInk)
     private let submit = ActionButton("保存待办", "return", 13, .quietInk)
-    private let empty = EmptyView()
+    let empty = EmptyView()
     let entry = EntryField()
     let scroll = NSScrollView()
     let table = RowsTable()
@@ -168,11 +168,43 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     }
     private var displayedList: ListState?
     private var tablePage: Page?
+    private var levelBar: LevelBar?
+    private var levelExpiry: DispatchWorkItem?
+    func showLevel(_ level: SystemLevel, animated: Bool) {
+        guard !showingNotice, !progress.isScrubbing, !typing else { return }
+        if levelBar == nil {
+            let bar = LevelBar(frame: .zero)
+            addSubview(bar)
+            levelBar = bar
+        }
+        artist.isHidden = true
+        updateTrack()
+        levelBar?.display(level, animated: animated)
+        levelExpiry?.cancel()
+        let hide = DispatchWorkItem { [weak self] in self?.hideLevel() }
+        levelExpiry = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.15, execute: hide)
+    }
+    func hideLevel() {
+        guard artist.isHidden else { return }
+        levelExpiry?.cancel()
+        levelBar?.isHidden = true
+        artist.isHidden = false
+        updateTrack()
+    }
+    private let content = Canvas(frame: .zero)
+    private(set) var search: SearchPanel?
+    private var returnToDraft = false
+    var holdingResult = false
+    let lyric = LyricLine(frame: .zero)
+    let lyricButton = ActionButton("实时歌词", "quote.bubble", 13, .quietInk)
+    var lyricHeight: CGFloat { lyric.isHidden ? 0 : lyric.preferredHeight }
     private var trackNeedsRefresh = false
     private var noticeJob: DispatchWorkItem?
-    private var showingNotice = false
+    private(set) var showingNotice = false
+    var readingOutputs = false
     private var previewingPosition = false
-    var typing: Bool { editingAgenda || (entry.currentEditor() != nil && (!entry.stringValue.isEmpty || editing != nil)) }
+    var typing: Bool { search != nil || editingAgenda || (entry.currentEditor() != nil && (!entry.stringValue.isEmpty || editing != nil)) }
 
     static func height(_ page: Page, store: Store) -> CGFloat {
         if page == .devices { return 176 + CGFloat(min(4, max(2, store.bluetooth.devices.count))) * DeviceRow.height }
@@ -203,10 +235,18 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         let w = bounds.width
         func put(_ v: NSView, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
             v.frame = CGRect(x: x, y: y, width: width, height: height)
-            addSubview(v)
+            (v === cover ? self : content).addSubview(v)
         }
         let contentWidth = w - 2 * margin
+        addSubview(content)
+        cover.musicOwner = self
         put(cover, margin, 16, 46, 46)
+        chargeBadge.onOutputs = { [weak self] in
+            guard let self else { return }
+            chooseOutput(from: chargeBadge)
+        }
+        addSubview(lyricButton)
+        lyricButton.onPress = { [weak self] in self?.toggleLyrics() }
         chargeBadge.onPress = { [weak self] in
             guard let self else { return }
             if self.page == .devices { self.closeDevices() }
@@ -214,6 +254,9 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         }
         addSubview(chargeBadge)
         addSubview(join)
+        track.textColor = .mainInk
+        track.maximumNumberOfLines = 1
+        track.lineBreakMode = .byTruncatingTail
         addSubview(track)
         addSubview(artist)
         download.island = owner
@@ -231,7 +274,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             if !self.media.seek(to: seconds, revision: revision) { self.notice("当前无法调整进度") }
         }
         tabs.frame.origin = CGPoint(x: margin, y: 83)
-        addSubview(tabs)
+        content.addSubview(tabs)
         tabs.onSelect = { [weak self] in self?.show($0) }
         put(completion, tabs.frame.minX + tabs.codex.frame.midX + 9, 83, 11, 32)
         completion.count = owner.surface.capsule.completion.count
@@ -246,7 +289,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             self.show(self.page == .mirror ? self.beforeMirror : .mirror)
         }
         timerControl.frame.origin = CGPoint(x: (w - timerControl.frame.width) / 2, y: 83)
-        addSubview(timerControl)
+        content.addSubview(timerControl)
         timerControl.onSettings = { [weak self] in
             guard let self else { return }
             self.show(self.page == .timer ? self.returnPage : .timer)
@@ -277,11 +320,15 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         plus.onPress = { [weak self] in self?.saveOrFocus() }
         submit.onPress = { [weak self] in self?.saveOrFocus() }
         [entry, plus, submit].forEach { fieldBox.addSubview($0) }
-        addSubview(scroll)
-        addSubview(empty)
+        content.addSubview(scroll)
+        content.addSubview(empty)
         status.alignment = .center
         status.isHidden = true
         put(status, margin, 186, contentWidth, 20)
+        lyric.owner = self
+        addSubview(lyric)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateLyrics), name: LyricLibrary.changed, object: store.lyrics)
+        NotificationCenter.default.addObserver(self, selector: #selector(syncNotice(_:)), name: FileGroups.warning, object: store)
         configureTable()
         updateTrack()
         updateTime()
@@ -298,17 +345,40 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit {
+        levelExpiry?.cancel()
         noticeJob?.cancel()
         chatLoad?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
+    @objc private func updateLyrics() { lyric.sync() }
+
+    func fitLyrics() {
+        let base = search != nil ? 67 + SearchPanel.height : (editingAgenda ? agendaEditor!.bodyHeight : Self.height(page, store: store))
+        let total = base + lyricHeight
+        if frame.height != total { frame.size.height = total }
+        // Keep list and toolbar coordinates stable when the music header grows.
+        let body = CGRect(x: 0, y: 67 + lyricHeight, width: bounds.width, height: base - 67)
+        if let search {
+            search.frame.origin.y = 67 + lyricHeight
+        } else if content.frame != body {
+            content.frame = body
+            content.setBoundsOrigin(CGPoint(x: 0, y: 67))
+        }
+        if !lyric.isHidden {
+            lyric.frame = CGRect(x: margin, y: 67, width: bounds.width - 2*margin, height: lyricHeight - 1)
+        }
+        island?.fitContent(height: total)
+    }
+
     @objc private func updateTime() {
+        lyric.sync()
         progress.update(media.time, revision: media.itemRevision)
     }
 
     private func previewPosition(_ text: String?) {
         if let text {
+            hideLevel()
             if showingNotice {
                 noticeJob?.cancel()
                 showingNotice = false
@@ -320,7 +390,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
                 updateTrack()
                 artist.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
                 artist.textColor = .mainInk
-            }
+            } else { lyric.previewPosition() }
             let compactTime = !chargeBadge.isHidden && text.count > 14
             let preview = compactTime ? text.replacingOccurrences(of: "  /  ", with: "/") : text
             let size: CGFloat = compactTime ? 11 : 12
@@ -328,8 +398,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             if artist.stringValue != preview { artist.stringValue = preview }
         } else {
             previewingPosition = false
-            artist.textColor = .quietInk
-            showingNotice = false
+            if !showingNotice { artist.textColor = .quietInk }
             updateTrack()
             island?.checkLeave()
         }
@@ -338,6 +407,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     func resumePlayback() {
         if trackNeedsRefresh { updateTrack() }
         progress.active = true
+        lyric.sync()
     }
 
     @objc func updateTrack() {
@@ -347,14 +417,20 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             return
         }
         let song = media.track
+        lyric.sync()
         cover.update(media)
         chargeBadge.charge = store.charge
         chargeBadge.isHidden = store.charge == nil
         let x: CGFloat = media.artwork == nil ? margin+3 : cover.frame.maxX+12
         let right = playback.frame.minX-12
-        let single = !showingNotice && !progress.isScrubbing && song.subtitle.isEmpty && chargeBadge.isHidden
+        let single = !artist.isHidden && !showingNotice && !progress.isScrubbing && song.subtitle.isEmpty && chargeBadge.isHidden
         let titleY = single ? (song == Track() ? 28 : 30) : 19
-        track.frame = CGRect(x: x, y: CGFloat(titleY), width: right-x, height: 22)
+        lyricButton.isHidden = song == Track()
+        lyricButton.frame = CGRect(x: right-21, y: CGFloat(titleY)-2, width: 25, height: 25)
+        let titleEnd = lyricButton.isHidden ? right : lyricButton.frame.minX - 3
+        let titleRect = CGRect(x: x, y: CGFloat(titleY), width: titleEnd-x, height: 22)
+        if track.frame != titleRect || track.stringValue != song.title { track.stopReveal() }
+        track.frame = titleRect
         chargeBadge.frame = CGRect(x: right-46, y: 42, width: 55, height: 18)
         let end = chargeBadge.isHidden ? right : chargeBadge.frame.minX - 4
         join.frame = CGRect(x: end-34, y: 39, width: 34, height: 24)
@@ -362,9 +438,10 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         artist.lineBreakMode = download.isHidden ? .byTruncatingTail : .byTruncatingMiddle
         let reserve: CGFloat = !download.isHidden ? 30 : (!join.isHidden ? 40 : 0)
         artist.frame = CGRect(x: x, y: 43, width: end-x-reserve, height: 18)
+        levelBar?.frame = artist.frame
         track.font = song == Track() ? MusicType.idle : MusicType.title
         track.stringValue = song.title
-        track.toolTip = song.title
+        if !track.revealing { track.toolTip = song.title }
         if !showingNotice && !progress.isScrubbing {
             artist.font = MusicType.artist
             artist.stringValue = song.subtitle
@@ -386,6 +463,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     }
 
     func notice(_ text: String, meeting: URL? = nil, files: [URL] = []) {
+        hideLevel()
         download.update(files)
         join.setLink(meeting)
         noticeJob?.cancel()
@@ -417,6 +495,8 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
 
     func show(_ target: Page, dropping: Bool = false, automatic: Bool = false) {
         guard target != .mirror || island?.expanded == true else { return }
+        holdingResult = false
+        if search != nil { endSearch(restoreFocus: false) }
         if target != .screenshots && island?.draggingOut != true { imageExport = nil }
         if target != page { table.releaseHoverFocus(); endFocus() }
         if target == .devices && page != .devices {
@@ -445,7 +525,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             let view = MirrorView()
             view.frame.origin = .init(x: round((bounds.width-view.frame.width)/2), y: 126)
             mirror = view
-            addSubview(view)
+            content.addSubview(view)
             mirrorButton.update(active: true)
             view.start(in: island)
         }
@@ -472,7 +552,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         guard page == .agenda, store.agenda.state == .ready, agendaEditor == nil else { return }
         let editor = AgendaEditor(owner: self)
         agendaEditor = editor
-        addSubview(editor)
+        content.addSubview(editor)
         reload()
         editor.focusTitle()
     }
@@ -531,7 +611,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if tray && trayBar == nil {
             let bar = ShelfBar(owner: self)
             trayBar = bar
-            addSubview(bar)
+            content.addSubview(bar)
         }
         trayBar?.isHidden = !tray
         if tray { trayBar?.update(store.clipboard, files: store.files.count, page: page, busy: store.processingFiles) }
@@ -539,7 +619,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if devices && deviceBar == nil {
             let bar = DeviceBar(owner: self)
             deviceBar = bar
-            addSubview(bar)
+            content.addSubview(bar)
         }
         deviceBar?.isHidden = !devices
         if devices { deviceBar?.update(store.bluetooth) }
@@ -547,7 +627,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if agenda && agendaBar == nil {
             let bar = AgendaBar(owner: self)
             agendaBar = bar
-            addSubview(bar)
+            content.addSubview(bar)
         }
         let composing = editingAgenda
         agendaBar?.isHidden = !agenda || composing
@@ -562,13 +642,12 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
                 self.show(self.returnPage)
             }
             settings = panel
-            addSubview(panel)
+            content.addSubview(panel)
         }
         settings?.isHidden = page != .timer
         refreshStats()
         let height = composing ? agendaEditor!.bodyHeight : Self.height(page, store: store)
-        if frame.height != height { frame.size.height = height }
-        island?.fitContent(height: height)
+        fitLyrics()
         let contentPage = page == .timer ? returnPage : (page == .mirror ? beforeMirror : page)
         let selected = contentPage == .devices ? beforeDevices : contentPage
         tabs.update(page: selected.isHistory ? .shelf : (selected == .agenda ? .todos : selected), tasks: store.pending, files: store.files.count)
@@ -776,5 +855,89 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         default: return false
         }
         return true
+    }
+}
+
+extension Dashboard {
+    func beginSearch() {
+        guard let island, island.expanded, !island.dropping, !island.draggingOut, !progress.isScrubbing else { return }
+        if let search { search.focusQuery(); return }
+        if page == .mirror { show(beforeMirror) }
+        holdingResult = false
+        returnToDraft = entry.currentEditor() != nil
+        table.releaseHoverFocus()
+        window?.makeFirstResponder(nil)
+        let view = SearchPanel(owner: self)
+        search = view
+        content.isHidden = true
+        progress.active = false
+        addSubview(view)
+        fitLyrics()
+        island.syncDevices()
+        view.focusQuery()
+    }
+
+    func endSearch(restoreFocus: Bool = true) {
+        guard let view = search else { return }
+        search = nil
+        view.stop()
+        view.field.abortEditing()
+        view.removeFromSuperview()
+        content.isHidden = false
+        guard island?.expanded == true else { return }
+        fitLyrics()
+        progress.active = true
+        island?.syncDevices()
+        if restoreFocus {
+            if returnToDraft && page == .todos { focus() }
+            else if editingAgenda { agendaEditor?.focusTitle() }
+            else { endFocus() }
+        }
+        island?.checkLeave()
+    }
+
+    func openResult(_ result: SearchHit) {
+        guard let search, search.hits.contains(result) else { return }
+        let row: Int?
+        let target: Page
+        switch result.scope {
+        case .text:
+            // Copy by stable identity, never the row number from an earlier snapshot.
+            guard store.clipboard.copy(result.id) else { notice("无法复制，请重新搜索"); return }
+            endSearch()
+            notice("已复制到剪贴板")
+            return
+        case .todos:
+            target = .todos
+            row = store.tasks.firstIndex { $0.id == result.id }
+        case .files:
+            target = .shelf
+            row = store.files.firstIndex { $0.id == result.id }
+        case .groups:
+            guard let group = store.groups.entries.first(where: { $0.id == result.id }) else { search.refresh(); return }
+            show(.shelf)
+            holdSearchResult()
+            restore(group)
+            return
+        case .shots:
+            target = .screenshots
+            row = store.clipboard.screenshots.firstIndex { $0.id == result.id }
+        case .all: return
+        }
+        guard let row else { search.refresh(); return }
+        show(target)
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+        holdSearchResult()
+    }
+
+    private func holdSearchResult() {
+        // A keyboard invocation may start with the cursor far from the notch.
+        // Keep the located row available until the user arrives or leaves focus.
+        if let window, !window.frame.contains(NSEvent.mouseLocation) {
+            holdingResult = true
+            window.makeKey()
+            window.makeFirstResponder(table)
+        } else { endFocus() }
     }
 }

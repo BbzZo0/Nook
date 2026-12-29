@@ -3,6 +3,7 @@ import AppKit
 final class DeviceBar: Canvas {
     let title = label("蓝牙设备", 13, .mainInk, .medium)
     let count = label("", 11, .quietInk)
+    let outputs = ActionButton("切换声音输出", "airplayaudio", 15, .quietInk)
     let refresh = ActionButton("刷新蓝牙设备", "arrow.clockwise", 13, .quietInk)
     let settings = ActionButton("打开蓝牙设置", "gearshape", 15, .quietInk)
     let close = ActionButton("关闭蓝牙设备", "xmark", 11, .quietInk)
@@ -11,17 +12,21 @@ final class DeviceBar: Canvas {
         let width = owner.bounds.width - 40
         super.init(frame: .init(x: 20, y: 122, width: width, height: 32))
         title.frame = .init(x: 4, y: 7, width: 61, height: 19)
-        count.frame = .init(x: 69, y: 9, width: width - 175, height: 16)
+        count.frame = .init(x: 69, y: 9, width: width - 208, height: 16)
         close.frame = .init(x: width-30, y: 1, width: 30, height: 30)
         settings.frame = close.frame.offsetBy(dx: -33, dy: 0)
         refresh.frame = settings.frame.offsetBy(dx: -33, dy: 0)
+        outputs.frame = refresh.frame.offsetBy(dx: -33, dy: 0)
+        outputs.onPress = { [weak owner, weak outputs] in
+            if let outputs { owner?.chooseOutput(from: outputs) }
+        }
         close.onPress = { [weak owner] in owner?.closeDevices() }
         refresh.onPress = { [weak owner] in owner?.store.bluetooth.refresh() }
         settings.onPress = {
             if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings"),
                !NSWorkspace.shared.open(url) { NSSound.beep() }
         }
-        [title, count, refresh, settings, close].forEach(addSubview)
+        [title, count, outputs, refresh, settings, close].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
 

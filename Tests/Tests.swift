@@ -5,6 +5,11 @@ struct NookTests {
     static func main() throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        try testSearch()
+        try testNewFeatures()
+        try testNetEaseLyrics()
+        try testLyricPlayers()
+        try testMusicActions()
         try testCompletions()
         try testMedia()
         testCoverTransitions()
@@ -233,8 +238,10 @@ struct NookTests {
                 autoreleasepool {
                     a.open(.todos)
                     if i % 5 == 0 {
+                        a.dashboard?.showLevel(SystemLevel(.volume, Float(i % 101) / 100)!, animated: true)
                         store.charge = HeadsetCharge(name: "Test", level: i % 101)
-                        media.receive(MediaSnapshot(title: "Test", playing: true, cover: art))
+                        media.receive(MediaSnapshot(title: "Test · An extended track title for hover preview", playing: true, cover: art))
+                        a.dashboard?.track.reveal(reduceMotion: false)
                         precondition(a.dashboard?.cover.image === art && a.dashboard?.cover.frame.width == 46)
                         store.charge = nil
                         a.dashboard?.show(.timer)
@@ -247,10 +254,15 @@ struct NookTests {
                         if a.dashboard?.chats.count == 1 { loadedLists += 1 }
                     }
                     a.beginDrop()
+                    if let zone = a.dashboard?.empty, i % 5 == 0 {
+                        let point = zone.convert(CGPoint(x: zone.airDropRect.midX, y: zone.airDropRect.midY), to: nil)
+                        precondition(zone.highlight(at: point))
+                    }
                     a.finishDrop([local, temp, bad])
                     a.dashboard?.layoutSubtreeIfNeeded()
                     store.emptyShelf()
                     a.collapse(animated: false)
+                    precondition(a.dashboard?.track.revealing == false && a.dashboard?.empty.targetingAirDrop == false)
                     CATransaction.flush()
                 }
                 if i % 10 == 0 { RunLoop.main.run(until: .init(timeIntervalSinceNow: 0.02)) }

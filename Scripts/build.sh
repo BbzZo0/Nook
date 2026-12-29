@@ -44,6 +44,9 @@ cp Vendor/MediaRemoteAdapter/bin/mediaremote-adapter.pl "$app/Contents/Resources
 cp Vendor/MediaRemoteAdapter/LICENSE "$app/Contents/Resources/MediaRemoteAdapter-LICENSE.txt"
 cp Resources/Info.plist "$app/Contents/"
 plutil -replace CFBundleIdentifier -string "$bundle" "$app/Contents/Info.plist"
+if [[ "$identity" != "-" ]]; then
+    plutil -insert NookLocalBuild -bool true "$app/Contents/Info.plist"
+fi
 cp LICENSE "$app/Contents/Resources/Nook-LICENSE.txt"
 cp Resources/Island-LICENSE.txt "$app/Contents/Resources/"
 /usr/bin/codesign --force --timestamp=none "${signing[@]}" \

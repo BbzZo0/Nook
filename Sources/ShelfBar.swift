@@ -23,6 +23,7 @@ final class ShelfBar: Canvas {
             word.draw(at: CGPoint(x: round(bounds.midX-size.width/2), y: round(bounds.midY-size.height/2)))
         }
     }
+    let groups = ActionButton("文件工作组", "folder", 14, .quietInk)
     let files = Choice("文件")
     let shots = Choice("截图")
     let clips = Choice("剪贴板")
@@ -38,6 +39,11 @@ final class ShelfBar: Canvas {
         clips.frame = shots.frame.offsetBy(dx: 62, dy: 0)
         shots.toolTip = "智能截图暂存"
         clear.frame = CGRect(x: bounds.width-30, y: 0, width: 30, height: 30)
+        groups.frame = clear.frame
+        groups.onPress = { [weak self, weak owner] in
+            guard let self, let owner else { return }
+            owner.island?.showAnchoredMenu(owner.groupMenu(), anchor: self.groups)
+        }
         pause.frame = clear.frame.offsetBy(dx: -32, dy: 0)
         refresh.frame = pause.frame.offsetBy(dx: -32, dy: 0)
         caption.frame = CGRect(x: 194, y: 7, width: bounds.width-264, height: 16)
@@ -56,7 +62,7 @@ final class ShelfBar: Canvas {
             guard let owner, owner.page.isHistory else { return }
             owner.store.clipboard.clear(screenshots: owner.page == .screenshots)
         }
-        [files, shots, clips, refresh, pause, clear, caption].forEach(addSubview)
+        [files, shots, clips, refresh, pause, clear, groups, caption].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -70,6 +76,7 @@ final class ShelfBar: Canvas {
         let total = images ? history.screenshots.count : history.items.count
         pause.isHidden = !page.isHistory
         refresh.isHidden = page != .clipboard || !history.recording || history.blocked
+        groups.isHidden = page != .shelf
         clear.isHidden = !page.isHistory
         clear.isEnabled = total > 0
         let clearHint = images ? "清空截图暂存" : "清空剪贴板历史"
@@ -80,7 +87,7 @@ final class ShelfBar: Canvas {
         let hint = history.recording ? "暂停记录图片和文字" : "继续记录图片和文字"
         pause.toolTip = hint
         pause.setAccessibilityLabel(hint)
-        caption.frame.size.width = bounds.width - (refresh.isHidden ? (page.isHistory ? 264 : 203) : 296)
+        caption.frame.size.width = bounds.width - (refresh.isHidden ? (page.isHistory ? 264 : 234) : 296)
         if page == .shelf && busy { caption.stringValue = "正在处理…" }
         else if !page.isHistory { caption.stringValue = count == 0 ? "" : "\(count) 个文件" }
         else if !history.recording { caption.stringValue = "已暂停" }

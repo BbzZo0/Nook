@@ -10,9 +10,13 @@ for (const dir of ['', 'en/']) {
   assert.equal(ids.length, new Set(ids).size)
   assert.ok(html.includes(`rel="canonical" href="${root}${dir}"`))
   const data = JSON.parse(html.match(/application\/ld\+json">([^<]+)<\/script>/)[1])
-  const version = (await readFile(new URL('../Resources/Info.plist',import.meta.url),'utf8'))
+  // The source tree can advance before a public DMG is published.
+  const sourceVersion = (await readFile(new URL('../Resources/Info.plist',import.meta.url),'utf8'))
     .match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/)[1]
-  assert.equal(data.softwareVersion,version)
+  const version = data.softwareVersion
+  assert.match(version, /^\d+\.\d+\.\d+$/)
+  assert.ok(version.localeCompare(sourceVersion, 'en', { numeric: true }) <= 0)
+  assert.ok(html.includes('https://github.com/BbzZo0/Nook/releases/tag/v'+version))
   assert.equal(data.downloadUrl,`https://github.com/BbzZo0/Nook/releases/download/v${version}/Nook-${version}-arm64-adhoc.dmg`)
   for (const file of ['README.md','README.en.md']) {
     const readme = await readFile(new URL('../'+file,import.meta.url),'utf8')

@@ -109,6 +109,9 @@ extension NookTests {
         let row = board.tableView(board.table, viewFor: nil, row: 0) as! DeviceRow
         precondition(row.toolTip?.contains("左 45%") == true)
         bluetooth.setVisible(false, for: first)
+        let deviceBar = board.deviceBar!
+        precondition(deviceBar.count.frame.maxX < deviceBar.outputs.frame.minX &&
+                     deviceBar.outputs.frame.maxX < deviceBar.refresh.frame.minX && deviceBar.outputs.image != nil)
         board.deviceBar?.refresh.onPress?()
         settle()
         precondition(reads == 2 && board.table.numberOfRows == 0 && bluetooth.message.contains("已关闭"))
