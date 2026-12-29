@@ -52,8 +52,7 @@ final class Surface: Canvas {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        // Only the rounded corners are transparent. Keep the entire camera
-        // band at opaque sRGB black, including during the opening animation.
+        // The opaque backing stays black when the expanded glass is hidden.
         layer?.backgroundColor = NSColor.ink(0x000000).cgColor
         layer?.mask = silhouette
         capsule.wantsLayer = true

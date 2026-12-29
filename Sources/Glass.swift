@@ -1,7 +1,7 @@
 import AppKit
 import QuartzCore
 
-/// An opaque black pane. No wallpaper sampling or light across the camera.
+/// Cover colour and glass reflections over the opaque black backing.
 final class GlassRim {
     let layer = CALayer()
     private let wash = CAGradientLayer()
@@ -28,6 +28,7 @@ final class GlassRim {
         layer.addSublayer(reflections)
         wash.startPoint = CGPoint(x: 0.5, y: 0)
         wash.endPoint = CGPoint(x: 0.5, y: 1)
+        wash.locations = [0, 0.44, 0.78, 1]
         glow.type = .radial
         glow.locations = [0, 0.52, 1]
         reflections.addSublayer(glow)
@@ -70,9 +71,8 @@ final class GlassRim {
                 gradient.add(change, forKey: "song")
             }
         }
-        // The radial reflection fades away below the player. Maintain a
-        // continuous colour floor across the list, even on the tallest pages.
-        set(wash, [0, 0.135, 0.17, 0.18, 0.19])
+        // Keep colour at both edges, independent of the current page height.
+        set(wash, [0.135, 0.17, 0.18, 0.19])
         set(glow, [0.21, 0.085, 0])
         CATransaction.commit()
     }
@@ -91,12 +91,10 @@ final class GlassRim {
         reflections.frame = bounds
         glint.frame = bounds
         profile.frame = bounds
-        // All colour starts below the camera. Anchor the radial light to the
-        // cover instead of moving it when a taller page is opened.
+        // Tint the whole panel, including the visible areas beside the notch.
+        // Only the reflections follow the inset and the artwork position.
+        wash.frame = bounds
         let body = CGRect(x: 0, y: inset, width: bounds.width, height: max(1, bounds.height - inset))
-        wash.frame = body
-        wash.startPoint.y = inset > 0 ? 0 : -0.12
-        wash.locations = [0, NSNumber(value: Double(min(0.16, 30 / body.height))), 0.44, 0.78, 1]
         glow.frame = body
         glow.startPoint = CGPoint(x: 43 / max(1, body.width), y: 39 / body.height)
         glow.endPoint = CGPoint(x: 0.98, y: glow.startPoint.y + 190 / body.height)

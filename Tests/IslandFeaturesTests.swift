@@ -5,7 +5,7 @@ extension NookTests {
     static func testCoverGlass() {
         // Sample the actual composited panel, including a mid-transition
         // collapse. Test both an ordinary menu bar and a camera safe area.
-        for safe: CGFloat in [0, 32] {
+        for safe: CGFloat in [0, 32, 38] {
             let screen = Geometry(screen: CGRect(x: 0, y: 0, width: 1470, height: 956), menu: 30,
                                   safe: safe, left: 645.5, right: 645.5)
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("NookGlass-\(UUID())")
@@ -23,9 +23,9 @@ extension NookTests {
                 view.cacheDisplay(in: view.bounds, to: image)
                 return image
             }
-            func pixel(_ image: NSBitmapImageRep, _ y: CGFloat) -> NSColor {
+            func pixel(_ image: NSBitmapImageRep, _ y: CGFloat, at x: CGFloat = 0.5) -> NSColor {
                 let scale = CGFloat(image.pixelsHigh) / image.size.height
-                return image.colorAt(x: image.pixelsWide/2, y: Int(y*scale))!.usingColorSpace(.sRGB)!
+                return image.colorAt(x: Int(CGFloat(image.pixelsWide) * x), y: Int(y*scale))!.usingColorSpace(.sRGB)!
             }
             func black(_ color: NSColor) -> Bool {
                 color.alphaComponent == 1 && color.redComponent == 0 && color.greenComponent == 0 && color.blueComponent == 0
@@ -54,8 +54,18 @@ extension NookTests {
                     precondition(island.dashboard?.chats.count == 1)
                 }
                 let open = render()
-                if safe > 0 {
-                    for y in 0..<Int(safe) { precondition(black(pixel(open, CGFloat(y)))) }
+                // Check the first row and both visible sides of the camera,
+                // including the transition from the safe area to the player.
+                for x: CGFloat in [0.14, 0.5, 0.86] {
+                    for y in 0...Int(safe) {
+                        let color = pixel(open, CGFloat(y), at: x)
+                        precondition(color.blueComponent > color.redComponent + 0.08, "missing top tint \(page) \(x) \(y)")
+                    }
+                    if safe > 0 {
+                        let above = pixel(open, safe-1, at: x)
+                        let below = pixel(open, safe+1, at: x)
+                        precondition(abs(above.blueComponent - below.blueComponent) < 0.02)
+                    }
                 }
                 for y in [safe+24, safe+119, open.size.height-10] {
                     let color = pixel(open, y)
@@ -69,8 +79,11 @@ extension NookTests {
                 }
             }
             changeCover(NSColor.ink(0xEDD7B8))
-            let beige = pixel(render(), safe+189)
-            precondition(beige.redComponent > 0.105 && beige.redComponent > beige.blueComponent+0.018)
+            let warm = render()
+            for y in [0, safe+189] {
+                let beige = pixel(warm, y)
+                precondition(beige.redComponent > 0.105 && beige.redComponent > beige.blueComponent+0.018)
+            }
             view.updateTint(.red, animated: true)
             island.collapse(animated: true)
             precondition(black(pixel(render(), 12)))
@@ -78,14 +91,18 @@ extension NookTests {
             precondition(black(pixel(render(), 12)))
             island.open(.todos)
             view.apply(island.geometry, open: true, animated: false)
-            let red = pixel(render(), safe + 24)
-            precondition(red.redComponent > red.blueComponent + 0.035)
+            let reopened = render()
+            for y in [0, safe+24] {
+                let red = pixel(reopened, y)
+                precondition(red.redComponent > red.blueComponent + 0.035)
+            }
             changeCover(.gray)
-            precondition(black(pixel(render(), safe + 24)))
+            let neutral = render()
+            precondition(black(pixel(neutral, 0)) && black(pixel(neutral, safe + 24)))
             island.collapse(animated: false)
             precondition(black(pixel(render(), 12)))
         }
-        print("PASS — full-panel artwork tint, black camera area, rapid collapse and hidden song changes")
+        print("PASS — continuous tint to the top edge on both sides of the camera, black compact panel and cover changes")
     }
 
     static func testIslandFeatures() throws {
