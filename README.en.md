@@ -2,11 +2,11 @@
 <p align="center">Control music, move files across displays and check off tasks at the top of your Mac. No notch required.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.13.6/Nook-1.13.6-arm64-adhoc.dmg">↓ Download for macOS (DMG · v1.13.6)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/en/">Interactive demo</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.13.6">Release notes</a>　·　<a href="README.md">简体中文</a>
+  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.16.2/Nook-1.16.2-arm64-adhoc.dmg">↓ Download for macOS (DMG · v1.16.2)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/en/">Interactive demo</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.16.2">Release notes</a>　·　<a href="README.md">简体中文</a>
 </p>
 <p align="center"><sub>Apple silicon · macOS 14 or later · Simplified Chinese app interface</sub></p>
 
-The preview uses an ad hoc signature and has no Apple notarization. macOS may block it. [Verify the DMG](https://github.com/BbzZo0/Nook/releases/download/v1.13.6/Nook-1.13.6-arm64-adhoc.dmg.sha256) · [Build locally](Docs/BUILD.md)
+The preview uses an ad hoc signature and has no Apple notarization. macOS may block it. [Verify the DMG](https://github.com/BbzZo0/Nook/releases/download/v1.16.2/Nook-1.16.2-arm64-adhoc.dmg.sha256) · [Build locally](Docs/BUILD.md)
 
 <p align="center">
   <a href="https://bbzzo0.github.io/Nook/en/#demo"><img src="Docs/Nook-demo.gif" width="100%" alt="Nook expands to show the player, tasks and file shelf, then folds back into the menu bar"></a>

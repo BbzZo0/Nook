@@ -16,11 +16,17 @@ for (const dir of ['', 'en/']) {
   const version = data.softwareVersion
   assert.match(version, /^\d+\.\d+\.\d+$/)
   assert.ok(version.localeCompare(sourceVersion, 'en', { numeric: true }) <= 0)
-  assert.ok(html.includes('https://github.com/BbzZo0/Nook/releases/tag/v'+version))
+  const release = 'https://github.com/BbzZo0/Nook/releases/tag/v'+version
+  assert.ok(html.includes('href="'+release+'"'))
   assert.equal(data.downloadUrl,`https://github.com/BbzZo0/Nook/releases/download/v${version}/Nook-${version}-arm64-adhoc.dmg`)
+  assert.equal(html.split('href="'+data.downloadUrl+'"').length-1, 2, 'Both download buttons')
+  assert.ok(html.includes('href="'+data.downloadUrl+'.sha256"'))
   for (const file of ['README.md','README.en.md']) {
     const readme = await readFile(new URL('../'+file,import.meta.url),'utf8')
     assert.ok(readme.includes('href="'+data.downloadUrl+'"'),file+' download')
+    assert.ok(readme.includes('DMG · v'+version+')'),file+' version label')
+    assert.ok(readme.includes('href="'+release+'"'),file+' release notes')
+    assert.ok(readme.includes(']('+data.downloadUrl+'.sha256)'),file+' checksum')
   }
   for (const [,link] of html.matchAll(/ (?:href|src)="([^"]+)"/g)) {
     if (link.startsWith('#')) {
