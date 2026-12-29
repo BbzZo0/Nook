@@ -1,31 +1,24 @@
-<p align="center">
-  <a href="Docs/Nook-demo.gif"><img src="Docs/Nook.png" width="100%" alt="Nook for macOS with music controls and today's tasks in a glass panel"></a>
-</p>
+<h1 align="center">Nook · Dynamic Island for macOS</h1>
+<p align="center">Control music, move files across displays and check off tasks at the top of your Mac. No notch required.</p>
 
 <p align="center">
-  <a href="README.md">简体中文</a> · English · <a href="Docs/Nook-demo.gif">Watch the demo</a> · <a href="Docs/Guide.zh-CN.md">User guide in Chinese</a> · <a href="CHANGELOG.md">Changelog</a>
+  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.13.6/Nook-1.13.6-arm64-adhoc.dmg">↓ Download for macOS (DMG · v1.13.6)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/en/">Interactive demo</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.13.6">Release notes</a>　·　<a href="README.md">简体中文</a>
+</p>
+<p align="center"><sub>Apple silicon · macOS 14 or later · Simplified Chinese app interface</sub></p>
+
+The preview uses an ad hoc signature and has no Apple notarization. macOS may block it. [Verify the DMG](https://github.com/BbzZo0/Nook/releases/download/v1.13.6/Nook-1.13.6-arm64-adhoc.dmg.sha256) · [Build locally](Docs/BUILD.md)
+
+<p align="center">
+  <a href="https://bbzzo0.github.io/Nook/en/#demo"><img src="Docs/Nook-demo.gif" width="100%" alt="Nook expands to show the player, tasks and file shelf, then folds back into the menu bar"></a>
 </p>
 
-# Nook for macOS
+## Your first file handoff
 
-Drag a file to the top edge of your Mac, switch desktops, then drag it from Nook into another app. The same panel holds playback controls, tasks and your next meeting.
+1. Save the DMG and checksum to the same folder and [verify the download](Docs/BUILD.md). Save temporary shelf items before quitting an older copy.
+2. Open the DMG, drag Nook into Applications and launch it. Hover at the top center of a display. Click the pin to keep the panel open.
+3. Drag a file from Finder to the top edge. Switch desktops or displays, then drag the file into another app. The original stays where it was.
 
-Hover at the top center of a display to expand the panel. Move away to collapse it or click the pin to keep it open. Each display has its own panel and shares the same file shelf. Nook hides in native full screen and Mission Control.
-
-**Requirements**　Apple silicon · macOS 14 or later · Any display, with or without a notch · Simplified Chinese interface
-
-## Get started
-
-Download and extract the source. In the project directory, run the following commands with Swift 6 and the macOS 26 SDK from Xcode or the matching Command Line Tools.
-
-```sh
-./Scripts/build.sh --adhoc
-open ./build/Nook.app
-```
-
-This build does not require a developer account or create a Keychain certificate. Look for the capsule in the menu bar to change settings, hide Nook or quit.
-
-A DMG marked `adhoc` is an unnotarized preview. Verify its checksum before use. macOS may block it. For everyday use, the [build guide](Docs/BUILD.md) explains how to keep a consistent signing identity. Quit other copies first to avoid simultaneous writes to shared tasks.
+Nook hides in native full screen and Mission Control. Use the capsule in the menu bar for settings or to quit. [User guide in Chinese](Docs/Guide.zh-CN.md)
 
 ## Things to try
 
@@ -53,6 +46,18 @@ Examples use fictional data. Some screenshots show earlier versions.
 - **Clipboard history is on by default.** Nook keeps newly copied text and images in memory. Pause recording before copying sensitive data. Quitting clears the history and shelf references. Read [Privacy and permissions](PRIVACY.md) for details.
 - **Sync changes system data.** With Reminders sync enabled, deleting a linked task also deletes the system reminder. Deleting an event changes the selected calendar.
 - **Compatibility varies.** Audio levels require macOS 14.2 or later and system audio permission. Playback and some battery readings depend on private APIs. System, player or Codex updates can affect these integrations.
+
+## Performance and local builds
+
+Nook uses Swift and AppKit. On one Mac, the app and music helper together used a median 23.05 MiB of physical memory during a 30-second test with the panel collapsed. Workloads and hardware vary. [Measurements and limitations in Chinese](Docs/Nook-1.13.6-Performance.md)
+
+Run these commands from the repository with Swift 6 and the macOS 26 SDK. No developer account is required.
+
+```sh
+./Scripts/build.sh --adhoc
+./Scripts/verify-app.sh
+open ./build/Nook.app
+```
 
 ## Development and credits
 

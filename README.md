@@ -1,31 +1,24 @@
-<p align="center">
-  <a href="Docs/Nook-demo.gif"><img src="Docs/Nook.png" width="100%" alt="Nook for macOS，展开的黑玻璃面板中显示播放器和今日待办"></a>
-</p>
+<h1 align="center">Nook · Mac 灵动岛</h1>
+<p align="center">把音乐、暂存文件和今日待办收进屏幕顶边。没有刘海的显示器也能用。</p>
 
 <p align="center">
-  简体中文 · <a href="README.en.md">English</a> · <a href="Docs/Nook-demo.gif">查看动图</a> · <a href="Docs/Guide.zh-CN.md">使用手册</a> · <a href="CHANGELOG.md">更新日志</a>
+  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.13.6/Nook-1.13.6-arm64-adhoc.dmg">↓ 下载 macOS 预览版 (DMG · v1.13.6)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/">官网与交互演示</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.13.6">版本说明</a>　·　<a href="README.en.md">English</a>
+</p>
+<p align="center"><sub>Apple 芯片 · macOS 14 或更高版本 · 简体中文界面</sub></p>
+
+预览版采用临时签名，未经 Apple 公证，macOS 可能阻止打开。[SHA-256 校验文件](https://github.com/BbzZo0/Nook/releases/download/v1.13.6/Nook-1.13.6-arm64-adhoc.dmg.sha256) · [本机构建](Docs/BUILD.md)
+
+<p align="center">
+  <a href="https://bbzzo0.github.io/Nook/#demo"><img src="Docs/Nook-demo.gif" width="100%" alt="Nook 展开，显示播放进度、今日待办和文件暂存，随后收回屏幕顶部"></a>
 </p>
 
-# Nook 灵动岛
+## 第一次使用
 
-把文件拖到 Mac 屏幕顶边，切到另一个桌面，展开 Nook，再把文件拖进目标应用。你也可以在这里切歌、勾掉待办，或查看下一场会议。
+1. 将 DMG 和校验文件放到同一目录，按[安装指南](Docs/BUILD.md)核对 SHA-256。升级前先保存需要的暂存内容并退出旧版。
+2. 打开 DMG，把 Nook 拖进「应用程序」并启动。将鼠标移到屏幕顶部中央，点图钉可保持展开。
+3. 从访达拖一个文件到屏幕顶边。换个桌面或显示器，再把它拖进目标应用。原文件保留在原处。
 
-鼠标停在屏幕顶边中央时，面板会自动展开。移开后收回，点图钉可保持展开。每块显示器有独立的面板，暂存内容共享。进入原生全屏或调度中心时，面板会自动隐藏。
-
-**运行环境**　Apple 芯片 Mac · macOS 14 或更高版本 · 有无刘海均可 · 简体中文界面
-
-## 开始使用
-
-下载源码并解压，在项目目录打开终端。构建需要 Swift 6 和 macOS 26 SDK，可通过 Xcode 或对应的 Command Line Tools 安装。
-
-```sh
-./Scripts/build.sh --adhoc
-open ./build/Nook.app
-```
-
-这条构建命令不需要开发者账号，也不会创建钥匙串证书。首次运行时，在菜单栏找到胶囊图标。常用开关、隐藏和退出都在这里。
-
-如果拿到的是带 `adhoc` 标记的 DMG，请先核对校验值。它是未公证的预览包，macOS 可能阻止打开。长期使用建议按[安装与构建指南](Docs/BUILD.md)配置本机签名。请先退出其他副本，避免同时修改同一份待办。
+进入原生全屏或调度中心时，面板会隐藏。点菜单栏的胶囊图标可调整设置或退出。[完整使用手册](Docs/Guide.zh-CN.md)
 
 ## 试一试
 
@@ -53,6 +46,18 @@ open ./build/Nook.app
 - **剪贴板历史默认开启。** Nook 在内存中保存启动后复制的文字和图片。复制敏感内容前可点暂停。退出后历史与暂存列表清空，原文件仍在。详情见[隐私与权限](PRIVACY.md)。
 - **同步会修改系统数据。** 启用提醒事项同步后，在 Nook 删除关联待办也会删除对应的系统提醒。删除日程会修改所选日历。
 - **兼容性取决于系统和设备。** 实时音柱需要 macOS 14.2 或更高版本和系统音频权限。媒体控制与部分设备电量读取依赖非公开接口。系统、播放器或 Codex 更新可能改变这些功能的可用性。
+
+## 性能与构建
+
+Nook 使用 Swift 和 AppKit。1.13.6 在一台 Mac 上收起运行 30 秒，主程序和音乐助手合计物理内存中位数为 23.05 MiB。使用截图、播放音乐或连接不同设备时会有变化。[测试方法和已知限制](Docs/Nook-1.13.6-Performance.md)
+
+在项目目录使用 Swift 6 和 macOS 26 SDK 构建，无需开发者账号。
+
+```sh
+./Scripts/build.sh --adhoc
+./Scripts/verify-app.sh
+open ./build/Nook.app
+```
 
 ## 开发与许可
 
