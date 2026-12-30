@@ -2,11 +2,11 @@
 <p align="center">把音乐、暂存文件和今日待办收进屏幕顶边。没有刘海的显示器也能用。</p>
 
 <p align="center">
-  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.16.4/Nook-1.16.4-arm64-adhoc.dmg">↓ 下载 macOS 预览版 (DMG · v1.16.4)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/">官网与交互演示</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.16.4">版本说明</a>　·　<a href="README.en.md">English</a>
+  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.16.5/Nook-1.16.5-arm64-adhoc.dmg">↓ 下载 macOS 预览版 (DMG · v1.16.5)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/">官网与交互演示</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.16.5">版本说明</a>　·　<a href="README.en.md">English</a>
 </p>
 <p align="center"><sub>Apple 芯片 · macOS 14 或更高版本 · 简体中文界面</sub></p>
 
-预览版采用临时签名，未经 Apple 公证，macOS 可能阻止打开。[SHA-256 校验文件](https://github.com/BbzZo0/Nook/releases/download/v1.16.4/Nook-1.16.4-arm64-adhoc.dmg.sha256) · [本机构建](Docs/BUILD.md)
+预览版采用临时签名，未经 Apple 公证，macOS 可能阻止打开。[SHA-256 校验文件](https://github.com/BbzZo0/Nook/releases/download/v1.16.5/Nook-1.16.5-arm64-adhoc.dmg.sha256) · [本机构建](Docs/BUILD.md)
 
 <p align="center">
   <a href="https://bbzzo0.github.io/Nook/#demo"><img src="Docs/Nook-demo.gif" width="100%" alt="Nook 展开，显示播放进度、今日待办和文件暂存，随后收回屏幕顶部"></a>

@@ -41,7 +41,7 @@ open ./Nook.app
 将磁盘映像和对应的 `.sha256` 文件放入同一文件夹。在该目录中核对 SHA-256，示例使用本版文件名。
 
 ```sh
-shasum -a 256 -c Nook-1.16.4-arm64-adhoc.dmg.sha256
+shasum -a 256 -c Nook-1.16.5-arm64-adhoc.dmg.sha256
 ```
 
 校验值用于核对文件内容。请从可信来源取得校验值。双击打开映像，将 Nook 拖到「应用程序」后推出磁盘。带 `adhoc` 的应用使用临时签名，未使用 Developer ID 签名或经 Apple 公证，macOS 可能阻止运行。遇到系统阻止时建议审阅源码并在本机编译。参见 [Apple 的应用安全说明](https://support.apple.com/en-us/102445)。
