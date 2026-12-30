@@ -8,6 +8,7 @@ struct Geometry: Equatable {
     let cutout: CGFloat
     let bar: CGFloat
     var bodyHeight: CGFloat = 180
+    var style = IslandPreferences()
 
     init(screen: CGRect, menu: CGFloat, safe: CGFloat, left: CGFloat?, right: CGFloat?) {
         self.screen = screen
@@ -45,12 +46,12 @@ struct Geometry: Equatable {
     }
 
     var compact: CGSize {
-        CGSize(width: centeredWidth(notched ? cutout + 112 : 156),
+        CGSize(width: centeredWidth(style.compactWidth(cutout: cutout)),
                height: notched ? bar + 3 : min(34, max(26, bar)))
     }
-    var bottomRadius: CGFloat { 36 }
+    var bottomRadius: CGFloat { style.radius }
 
-    var full: CGSize { CGSize(width: max(centeredWidth(392), compact.width), height: inset + bodyHeight) }
+    var full: CGSize { CGSize(width: max(centeredWidth(style.width), compact.width), height: inset + bodyHeight) }
 
     var noticeRect: CGRect {
         let width = max(centeredWidth(310), compact.width)
@@ -109,15 +110,10 @@ final class IslandPanel: NSPanel {
                 event.modifierFlags.intersection([.control, .shift, .option, .command]).isEmpty &&
                 !(firstResponder is NSTextView) && island.canSwipe(at: point)
             if let target = swipe.move(x: event.scrollingDeltaX, y: event.scrollingDeltaY,
-                                       phase: event.phase, eligible: eligible, from: board.page) {
+                                       phase: event.phase, eligible: eligible, from: board.page, order: island.geometry.style.visible.map(\.page)) {
                 board.show(target)
                 return
             }
-        }
-        if event.type == .keyDown, event.keyCode == 53, let board = island?.dashboard,
-           board.search == nil, let options = board.options {
-            if options.showingSources { options.select(.lyrics) } else { board.closeOptions() }
-            return
         }
         if event.type == .keyDown, let board = island?.dashboard, board.holdingResult, event.keyCode == 53 {
             board.holdingResult = false

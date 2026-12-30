@@ -120,7 +120,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     let media: Media
     private let margin: CGFloat = 20
     let cover = ArtworkView()
-    let chargeBadge = ChargeView(compact: false)
+    let chargeBadge = ChargeView(frame: .zero)
     let join = JoinButton()
     let download = DownloadHandle(frame: .zero)
     let track = HoverTitle(labelWithString: "")
@@ -153,8 +153,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     private var savedEvent: String?
     var editingAgenda: Bool { page == .agenda && agendaEditor != nil && store.agenda.state == .ready }
     private(set) var settings: FocusSettings?
-    private(set) var options: OptionsPanel?
-    private var beforeOptions: Page = .todos
     private var returnPage: Page = .todos
     private(set) var chats = [CodexChat]()
     private let status = label("", 13, .quietInk)
@@ -169,6 +167,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         case files(UInt)
     }
     private var displayedList: ListState?
+    private var completing: (revision: UInt, index: Int, row: ListRow)?
     private var tablePage: Page?
     private let content = Canvas(frame: .zero)
     private(set) var search: SearchPanel?
@@ -178,6 +177,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     let lyricButton = ActionButton("实时歌词", "quote.bubble", 13, .quietInk)
     var lyricHeight: CGFloat { lyric.isHidden ? 0 : lyric.preferredHeight }
     private var trackNeedsRefresh = false
+    private var folding = false
     private var noticeJob: DispatchWorkItem?
     private(set) var showingNotice = false
     var readingOutputs = false
@@ -188,7 +188,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if page == .devices { return 176 + CGFloat(min(4, max(2, store.bluetooth.devices.count))) * DeviceRow.height }
         if page == .codex { return 142 + 4 * 36 }
         if page == .timer { return 278 }
-        if page == .options { return 312 }
         if page == .mirror { return 374 }
         if page == .agenda { return 176 + CGFloat(min(4, max(2, store.agenda.entries.count))) * AgendaRow.height }
         if page == .screenshots {
@@ -333,7 +332,27 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
 
     @objc private func updateLyrics() {
         lyric.sync()
-        options?.lyricsChanged()
+    }
+
+    func configureToolbar() {
+        let style = store.appearance
+        cover.timing = style.timing
+        tabs.arrange(style)
+        if completion.isHidden != tabs.codex.isHidden {
+            completion.isHidden = tabs.codex.isHidden
+            completion.refreshMotion()
+        }
+        completion.frame.origin.x = tabs.frame.minX + tabs.codex.frame.midX + 9
+    }
+
+    func inheritDraft(_ other: Dashboard) {
+        entry.stringValue = other.entry.stringValue
+        editing = other.editing
+        if editing != nil {
+            submit.isHidden = false
+            plus.image = symbol("pencil", 14, .mainInk)
+        }
+        entry.updateHint(focused: false)
     }
 
     // Grow the shared capsule to the left. The ellipsis and page tabs never move.
@@ -359,7 +378,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             let width = CABasicAnimation(keyPath: "bounds.size.width")
             width.fromValue = startWidth
             width.toValue = toolGlass.bounds.width
-            width.duration = 0.24
+            width.duration = 0.24 * store.appearance.timing
             width.timingFunction = CAMediaTimingFunction(controlPoints: 0.26, 0.74, 0.25, 1)
             toolGlass.add(width, forKey: "width")
             let slide = CABasicAnimation(keyPath: "position.x")
@@ -384,8 +403,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     }
 
     func fitLyrics() {
-        let base = search != nil ? 67 + SearchPanel.height : (options?.bodyHeight ??
-            (editingAgenda ? agendaEditor!.bodyHeight : Self.height(page, store: store)))
+        let base = search != nil ? 67 + SearchPanel.height : (editingAgenda ? agendaEditor!.bodyHeight : Self.height(page, store: store))
         let total = base + lyricHeight
         if frame.height != total { frame.size.height = total }
         // Keep list and toolbar coordinates stable when the music header grows.
@@ -393,8 +411,29 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if let search {
             search.frame.origin.y = 67 + lyricHeight
         } else if content.frame != body {
+            let oldY = content.frame.minY
+            let start = oldY + (content.layer?.presentation()?.transform.m42 ?? 0)
             content.frame = body
             content.setBoundsOrigin(CGPoint(x: 0, y: 67))
+            if oldY != body.minY {
+                content.layer?.removeAnimation(forKey: "lyrics")
+                lyric.layer?.removeAnimation(forKey: "lyrics")
+                if island?.canAnimatePage == true, !typing, !progress.isScrubbing, oldY >= 67 {
+                    let move = CABasicAnimation(keyPath: "transform.translation.y")
+                    move.fromValue = start - body.minY
+                    move.toValue = 0
+                    move.duration = store.appearance.pageDuration
+                    move.timingFunction = IslandPreferences.pageCurve
+                    content.layer?.add(move, forKey: "lyrics")
+                    if oldY == 67 && lyricHeight > 0 {
+                        let fade = CAKeyframeAnimation(keyPath: "opacity")
+                        fade.values = [0, 0, 1]
+                        fade.keyTimes = [0, 0.38, 1]
+                        fade.duration = move.duration
+                        lyric.layer?.add(fade, forKey: "lyrics")
+                    }
+                }
+            }
         }
         if !lyric.isHidden {
             lyric.frame = CGRect(x: margin, y: 67, width: bounds.width - 2*margin, height: lyricHeight - 1)
@@ -434,21 +473,37 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         }
     }
 
+    func prepareForCollapse(animated: Bool) {
+        folding = true
+        endTaskMotion()
+        transitionPage(from: page, animated: false)
+        holdingResult = false
+        let reset = search != nil || page.isHistory || [.codex, .mirror, .agenda, .devices].contains(page)
+        endSearch(restoreFocus: false)
+        // Keep the header alive for the fold, without flashing the replacement
+        // list or keeping private previews on screen as their data is released.
+        if reset { content.isHidden = true }
+        if !animated { isHidden = true }
+    }
+
     func resumePlayback() {
+        folding = false
+        content.isHidden = false
+        content.layer?.removeAnimation(forKey: "lyrics")
+        lyric.layer?.removeAnimation(forKey: "lyrics")
         if trackNeedsRefresh { updateTrack() }
         progress.active = true
         lyric.sync()
     }
 
     @objc func updateTrack() {
-        trackNeedsRefresh = isHidden
+        trackNeedsRefresh = isHidden || folding
         if trackNeedsRefresh {
-            if cover.image !== media.artwork { cover.setArtwork(nil) }
+            if isHidden, cover.image !== media.artwork { cover.setArtwork(nil) }
             return
         }
         let song = media.track
         lyric.sync()
-        options?.lyricsChanged()
         cover.update(media)
         chargeBadge.charge = store.charge
         chargeBadge.isHidden = store.charge == nil
@@ -522,34 +577,67 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if page == .devices { show(beforeDevices) }
     }
 
+    static func pageOffset(from old: Page, to new: Page, style: IslandPreferences) -> CGFloat {
+        let tray: [Page] = [.shelf, .screenshots, .clipboard]
+        if let a = tray.firstIndex(of: old), let b = tray.firstIndex(of: new) {
+            return a == b ? 0 : (a < b ? 9 : -9)
+        }
+        let order = style.visible.map(\.page)
+        guard let a = order.firstIndex(of: old.isHistory ? .shelf : old),
+              let b = order.firstIndex(of: new.isHistory ? .shelf : new), a != b else { return 0 }
+        return a < b ? 9 : -9
+    }
+
+    // Only animate incoming content. The player, tabs and hit targets stay put.
+    // In particular, never take a snapshot of a clipboard or camera page.
+    private func transitionPage(from previous: Page, animated: Bool) {
+        let style = store.appearance
+        let offset = animated ? Self.pageOffset(from: previous, to: page, style: style) : 0
+        let insideTray = (previous == .shelf || previous.isHistory) && (page == .shelf || page.isHistory)
+        let views: [NSView?] = [scroll, empty, status, fieldBox, today, settings, agendaBar, deviceBar, trayBar]
+        for case let view? in views {
+            guard let layer = view.layer else { continue }
+            let prior = animated && layer.animation(forKey: "page") != nil ? layer.presentation()?.opacity : nil
+            layer.removeAnimation(forKey: "page")
+            guard animated, !view.isHidden, !(insideTray && view === trayBar) else { continue }
+            let alpha = IslandMotion.change("opacity", from: min(prior ?? 0.42, 0.56), to: 1)
+            if offset == 0 {
+                alpha.duration = 0.18 * style.timing
+                alpha.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                layer.add(alpha, forKey: "page")
+            } else {
+                let slide = IslandMotion.change("transform.translation.x", from: offset, to: 0)
+                layer.add(IslandMotion.group([slide, alpha], duration: style.pageDuration), forKey: "page")
+            }
+        }
+    }
+
     func show(_ target: Page, dropping: Bool = false, automatic: Bool = false) {
         guard target != .mirror || island?.expanded == true else { return }
         holdingResult = false
         if search != nil { endSearch(restoreFocus: false) }
         if target != .screenshots && island?.draggingOut != true { imageExport = nil }
-        if target != page { table.releaseHoverFocus(); endFocus() }
-        let previous = page == .options ? beforeOptions : page
-        if target == .options && page != .options {
-            beforeOptions = page == .mirror ? beforeMirror : (page == .timer ? returnPage : page)
-        } else if target != .options {
-            options?.removeFromSuperview()
-            options = nil
+        if target != page {
+            endTaskMotion()
+            table.releaseHoverFocus()
+            endFocus()
         }
         if target == .devices && page != .devices {
-            let origin = page == .timer ? returnPage : (page == .mirror ? beforeMirror : previous)
+            let origin = page == .timer ? returnPage : (page == .mirror ? beforeMirror : page)
             if origin != .devices { beforeDevices = origin }
         }
         if target != .mirror { stopMirror() }
         if target == .mirror && page != .mirror {
-            beforeMirror = page == .timer ? returnPage : previous
+            beforeMirror = page == .timer ? returnPage : page
         }
         if page == .codex && target != .codex { clearChats() }
-        if target == .timer && page != .timer { returnPage = page == .mirror ? beforeMirror : previous }
+        if target == .timer && page != .timer { returnPage = page == .mirror ? beforeMirror : page }
         if target.isHistory { store.clipboard.updatePermission() }
         if target == .screenshots { store.scenes.openedScreenshots() }
         if target == .agenda {
             if automatic { store.agenda.refresh() } else { store.agenda.open() }
         }
+        let previous = page
         let updateDevices = target == .devices || page == .devices
         page = target
         if updateDevices { island?.syncDevices() }
@@ -557,6 +645,10 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if target == .codex { loadChats() }
         empty.dropping = dropping
         reload()
+        if previous != target || dropping {
+            let animate = !dropping && target != .mirror && island?.canAnimatePage == true && !typing
+            transitionPage(from: previous, animated: animate)
+        }
         if target == .mirror && mirror == nil {
             let view = MirrorView()
             view.frame.origin = .init(x: round((bounds.width-view.frame.width)/2), y: 126)
@@ -609,7 +701,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             agendaEditor = nil
             savedEvent = nil
             if beforeMirror == .agenda { beforeMirror = .todos }
-            if beforeOptions == .agenda { beforeOptions = .todos }
             if beforeDevices == .agenda { beforeDevices = .todos }
             if returnPage == .agenda { returnPage = .todos }
             if page == .agenda { show(.todos) }
@@ -621,7 +712,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
                 savedEvent = nil
             } else if wasEmpty { revealUpcoming() }
         }
-        options?.agendaChanged()
         island?.checkLeave()
     }
 
@@ -654,8 +744,12 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             trayBar = bar
             content.addSubview(bar)
         }
+        if tray {
+            trayBar?.update(store.clipboard, files: store.files.count, page: page, busy: store.processingFiles,
+                            timing: store.appearance.timing,
+                            animated: trayBar?.isHidden == false && island?.canAnimatePage == true)
+        }
         trayBar?.isHidden = !tray
-        if tray { trayBar?.update(store.clipboard, files: store.files.count, page: page, busy: store.processingFiles) }
         let devices = page == .devices
         if devices && deviceBar == nil {
             let bar = DeviceBar(owner: self)
@@ -686,16 +780,10 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             content.addSubview(panel)
         }
         settings?.isHidden = page != .timer
-        if page == .options && options == nil {
-            let pane = OptionsPanel(owner: self)
-            pane.frame.origin = CGPoint(x: margin, y: 124)
-            options = pane
-            content.addSubview(pane)
-        }
         refreshStats()
         let height = composing ? agendaEditor!.bodyHeight : Self.height(page, store: store)
         fitLyrics()
-        let contentPage = page == .timer ? returnPage : (page == .mirror ? beforeMirror : (page == .options ? beforeOptions : page))
+        let contentPage = page == .timer ? returnPage : (page == .mirror ? beforeMirror : page)
         let selected = contentPage == .devices ? beforeDevices : contentPage
         tabs.update(page: selected.isHistory ? .shelf : (selected == .agenda ? .todos : selected), tasks: store.pending, files: store.files.count)
         let listOnly = page != .todos
@@ -755,11 +843,11 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if store.failedToRead && page == .todos { notice("待办文件无法读取") }
     }
 
-    func closeOptions() {
-        if page == .options { show(beforeOptions) }
-    }
-
     func refreshRows(reusingViews: Bool = false) {
+        if let completing {
+            if page == .todos && completing.revision == store.taskRevision { return }
+            endTaskMotion()
+        }
         let state: ListState?
         switch page {
         case .todos:
@@ -879,8 +967,50 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         island?.checkLeave()
     }
 
+    // Store.toggle immediately moves the completed task to the end and starts
+    // sync. Keep the old visual order just until the check has finished drawing.
+    func displayedTask(at index: Int) -> Todo {
+        let tasks = store.tasks
+        guard let completing, completing.revision == store.taskRevision,
+              index >= completing.index else { return tasks[index] }
+        return tasks[index == completing.index ? tasks.count - 1 : index - 1]
+    }
+
+    func displayedRow(for id: UUID) -> Int? {
+        let tasks = store.tasks
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let completing, completing.revision == store.taskRevision, index >= completing.index else { return index }
+        return index == tasks.count - 1 ? completing.index : index + 1
+    }
+
+    private func endTaskMotion() {
+        completing?.row.clearTaskMotion()
+        completing = nil
+    }
+
     func toggleTask(_ id: UUID) {
-        if !store.toggle(id) { notice("未能保存待办") }
+        if completing != nil {
+            endTaskMotion()
+            refreshRows()
+        }
+        let revision = store.taskRevision &+ 1
+        if page == .todos, island?.canAnimatePage == true, search == nil,
+           let index = store.tasks.firstIndex(where: { $0.id == id && !$0.done }),
+           let row = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? ListRow,
+           !row.visibleRect.isEmpty {
+            completing = (revision, index, row)
+        }
+        guard store.toggle(id) else {
+            endTaskMotion()
+            notice("未能保存待办")
+            return
+        }
+        guard let completing, completing.revision == revision else { return }
+        completing.row.showTaskMotion(timing: store.appearance.timing) { [weak self] in
+            guard let self, self.completing?.revision == revision else { return }
+            self.endTaskMotion()
+            self.refreshRows()
+        }
     }
     func deleteTask(_ id: UUID) {
         if !store.delete(id) { notice("未能删除待办") }
@@ -913,6 +1043,10 @@ extension Dashboard {
     func beginSearch() {
         guard let island, island.expanded, !island.dropping, !island.draggingOut, !progress.isScrubbing else { return }
         if let search { search.focusQuery(); return }
+        if completing != nil {
+            endTaskMotion()
+            refreshRows()
+        }
         if page == .mirror { show(beforeMirror) }
         holdingResult = false
         returnToDraft = entry.currentEditor() != nil

@@ -17,6 +17,8 @@ private struct Glyph: Hashable {
     let color: NSColor
     let weight: CGFloat
     static var images = [Glyph: NSImage]()
+    static var order = [Glyph]()
+    static var next = 0
 }
 
 func symbol(_ name: String, _ size: CGFloat, _ color: NSColor,
@@ -26,7 +28,18 @@ func symbol(_ name: String, _ size: CGFloat, _ color: NSColor,
     let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
         .applying(.init(paletteColors: [color]))
     let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
-    if Thread.isMainThread, Glyph.images.count < 64 { Glyph.images[key] = image }
+    if Thread.isMainThread, let image {
+        // Visiting all settings pages can fill the cache. Rotate the oldest
+        // slot so newly used symbols can still be shared at the same limit.
+        if Glyph.order.count < 64 {
+            Glyph.order.append(key)
+        } else {
+            Glyph.images.removeValue(forKey: Glyph.order[Glyph.next])
+            Glyph.order[Glyph.next] = key
+            Glyph.next = (Glyph.next + 1) % Glyph.order.count
+        }
+        Glyph.images[key] = image
+    }
     return image
 }
 

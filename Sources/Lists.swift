@@ -1,7 +1,7 @@
 import AppKit
 
 enum Page {
-    case todos, shelf, screenshots, clipboard, timer, codex, mirror, agenda, devices, options
+    case todos, shelf, screenshots, clipboard, timer, codex, mirror, agenda, devices
     var isHistory: Bool { self == .screenshots || self == .clipboard }
     var isLocalList: Bool { self == .todos || self == .shelf || isHistory }
 }
@@ -110,6 +110,8 @@ final class ListRow: NSTableCellView {
     let stop = RowButton("结束本轮专注", "stop.fill", 10, .quietInk)
     private var time = ""
     private var focused = false
+    private var taskMotion: CALayer?
+    private var temporaryBacking = false
     let remove = RowButton("移除", "xmark", 10, .quietInk)
     let icon = NSImageView()
 
@@ -152,7 +154,73 @@ final class ListRow: NSTableCellView {
         needsDisplay = true
     }
 
+    func clearTaskMotion() {
+        guard let taskMotion else { return }
+        taskMotion.removeFromSuperlayer()
+        self.taskMotion = nil
+        layer?.removeAnimation(forKey: "taskInk")
+        if temporaryBacking {
+            wantsLayer = false
+            temporaryBacking = false
+        }
+    }
+
+    func showTaskMotion(timing: Double, finished: @escaping () -> Void) {
+        // AppKit normally draws table cells together. Back just the clicked
+        // row while its marks are being drawn, then return it to the table.
+        temporaryBacking = layer == nil && !wantsLayer
+        if temporaryBacking { wantsLayer = true }
+        guard let layer else {
+            if temporaryBacking { wantsLayer = false; temporaryBacking = false }
+            finished()
+            return
+        }
+        layoutSubtreeIfNeeded()
+        let marks = CALayer()
+        taskMotion = marks
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock(finished)
+        marks.frame = bounds
+        layer.addSublayer(marks)
+        func stroke(_ line: CGMutablePath, width: CGFloat, delay: Double, opacity: Float) {
+            let shape = CAShapeLayer()
+            shape.frame = marks.bounds
+            shape.contentsScale = window?.backingScaleFactor ?? 2
+            shape.fillColor = nil
+            shape.lineCap = .round
+            shape.lineJoin = .round
+            shape.lineWidth = width
+            shape.path = line
+            shape.strokeColor = NSColor.mainInk.cgColor
+            shape.opacity = opacity
+            marks.addSublayer(shape)
+            let draw = IslandMotion.change("strokeEnd", from: 0, to: 1)
+            draw.duration = 0.17 * timing
+            draw.beginTime = shape.convertTime(CACurrentMediaTime(), from: nil) + delay * timing
+            draw.fillMode = .backwards
+            draw.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            shape.add(draw, forKey: "draw")
+        }
+        let x = toggle.frame.midX, y = toggle.frame.midY
+        let tick = CGMutablePath()
+        let down: CGFloat = isFlipped ? 1 : -1
+        tick.addLines(between: [.init(x: x - 3.5, y: y), .init(x: x - 1, y: y + 2.5 * down),
+                                .init(x: x + 3.8, y: y - 3 * down)])
+        stroke(tick, width: 1.65, delay: 0, opacity: 1)
+        let strike = CGMutablePath()
+        let width = min(titleText.size().width, max(0, bounds.width - 36 - (focused ? 151 : 74)))
+        strike.addLines(between: [.init(x: 36, y: y), .init(x: 36 + width, y: y)])
+        stroke(strike, width: 1, delay: 0.075, opacity: 0.8)
+        let dim = IslandMotion.change("opacity", from: 1, to: 0.65)
+        dim.duration = 0.245 * timing
+        dim.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        layer.add(dim, forKey: "taskInk")
+        CATransaction.commit()
+    }
+
     func configure(task: Todo, owner: Dashboard) {
+        clearTaskMotion()
         icon.isHidden = true
         icon.image = nil
         toggle.isHidden = false
@@ -191,6 +259,7 @@ final class ListRow: NSTableCellView {
     }
 
     func configure(item: ShelfItem, owner: Dashboard) {
+        clearTaskMotion()
         focused = false
         start.isHidden = true
         stop.isHidden = true
@@ -215,13 +284,21 @@ final class ListRow: NSTableCellView {
 final class EmptyView: Canvas {
     var dropping = false {
         didSet {
-            if !dropping { targetingAirDrop = false }
+            if !dropping { targetingAirDrop = false; targetingTools = false; suggestion = nil }
             if oldValue != dropping { needsDisplay = true }
         }
     }
+    var suggestion: QuickDrop? { didSet { if oldValue != suggestion { needsDisplay = true } } }
+    private(set) var targetingTools = false
+    var toolsRect: CGRect {
+        guard let suggestion else { return .zero }
+        return CGRect(x: 0, y: 0, width: floor(bounds.width * (suggestion == .link ? 0.5 : 0.32)), height: bounds.height)
+            .insetBy(dx: 1, dy: 1)
+    }
     private(set) var targetingAirDrop = false
     var airDropRect: CGRect {
-        let width = floor(bounds.width * 0.36)
+        guard suggestion != .link else { return .zero }
+        let width = floor(bounds.width * (suggestion == nil ? 0.36 : 0.32))
         return CGRect(x: bounds.maxX - width, y: 0, width: width, height: bounds.height).insetBy(dx: 1, dy: 1)
     }
 
@@ -229,7 +306,9 @@ final class EmptyView: Canvas {
     func highlight(at windowPoint: NSPoint) -> Bool {
         let point = convert(windowPoint, from: nil)
         let share = dropping && !isHiddenOrHasHiddenAncestor && airDropRect.contains(point)
-        if share != targetingAirDrop {
+        let tools = dropping && !isHiddenOrHasHiddenAncestor && toolsRect.contains(point)
+        if share != targetingAirDrop || tools != targetingTools {
+            targetingTools = tools
             targetingAirDrop = share
             needsDisplay = true
         }
@@ -254,10 +333,17 @@ final class EmptyView: Canvas {
 
     override func draw(_ dirtyRect: NSRect) {
         if dropping {
-            let shelf = CGRect(x: 1, y: 1, width: airDropRect.minX - 9, height: bounds.height - 2)
-            destination("松开暂存", icon: symbol("tray.and.arrow.down", 16, .white),
-                        rect: shelf, active: !targetingAirDrop)
-            destination("隔空投送", icon: AirDrop.glyph, rect: airDropRect, active: targetingAirDrop)
+            let x = suggestion == nil ? 1 : toolsRect.maxX + 7
+            let end = suggestion == .link ? bounds.width - 1 : airDropRect.minX - 7
+            let shelf = CGRect(x: x, y: 1, width: end - x, height: bounds.height - 2)
+            if let suggestion {
+                destination(suggestion.label, icon: symbol(suggestion.icon, 15, .white), rect: toolsRect, active: targetingTools)
+            }
+            destination(suggestion == .link ? "稍后阅读" : "松开暂存", icon: symbol("tray.and.arrow.down", 16, .white),
+                        rect: shelf, active: !targetingAirDrop && !targetingTools)
+            if suggestion != .link {
+                destination("隔空投送", icon: AirDrop.glyph, rect: airDropRect, active: targetingAirDrop)
+            }
             return
         }
         let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 13, yRadius: 13)
@@ -334,7 +420,7 @@ extension Dashboard: NSTableViewDelegate, NSTableViewDataSource {
         case .shelf: return store.files.count
         case .screenshots: return store.clipboard.screenshots.count
         case .clipboard: return store.clipboard.items.count
-        case .timer, .mirror, .options: return 0
+        case .timer, .mirror: return 0
         case .codex: return chats.count
         }
     }
@@ -371,7 +457,7 @@ extension Dashboard: NSTableViewDelegate, NSTableViewDataSource {
             view.configure(store.clipboard.screenshots[row], owner: self)
             return view
         }
-        guard page != .timer && page != .mirror && page != .options else { return nil }
+        guard page != .timer && page != .mirror else { return nil }
         if page == .codex {
             guard chats.indices.contains(row) else { return nil }
             let view = tableView.makeView(withIdentifier: .init("chat"), owner: self) as? ChatButton ?? ChatButton()
@@ -381,7 +467,7 @@ extension Dashboard: NSTableViewDelegate, NSTableViewDataSource {
         let view = tableView.makeView(withIdentifier: .init("row"), owner: self) as? ListRow ?? ListRow()
         if page == .todos {
             guard store.tasks.indices.contains(row) else { return nil }
-            view.configure(task: store.tasks[row], owner: self)
+            view.configure(task: displayedTask(at: row), owner: self)
         } else {
             guard store.files.indices.contains(row) else { return nil }
             view.configure(item: store.files[row], owner: self)
@@ -392,7 +478,7 @@ extension Dashboard: NSTableViewDelegate, NSTableViewDataSource {
     @objc func editRow() {
         let row = table.clickedRow
         if page == .todos, store.tasks.indices.contains(row) {
-            startEdit(store.tasks[row])
+            startEdit(displayedTask(at: row))
         } else if page == .shelf, store.files.indices.contains(row) {
             let url = store.files[row].url
             guard FileManager.default.fileExists(atPath: url.path) else { notice("原文件已移动或不可用"); return }

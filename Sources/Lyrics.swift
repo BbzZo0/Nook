@@ -48,6 +48,10 @@ final class LyricLibrary: NSObject {
     private struct Adjustment: Codable { let key: String; let tenths: Int }
     private var adjustments: [Adjustment]
     private(set) var tenths = 0
+    func canAdjust(_ song: Track) -> Bool {
+        enabled && sheet != nil && selected == file(song)
+    }
+
     func adjust(_ amount: Int, for song: Track) {
         guard let selected, sheet != nil, selected == file(song) else { return }
         let key = selected.lastPathComponent
@@ -124,7 +128,6 @@ final class LyricLibrary: NSObject {
         requested = candidate
         let key = url.lastPathComponent
         tenths = adjustments.first { $0.key == key }?.tenths ?? 0
-        status = candidate == nil ? nil : "正在匹配歌词…"
         selected = url
         let request = generation
         io.async { [weak self] in
@@ -154,12 +157,10 @@ final class LyricLibrary: NSObject {
         pending = false
         switch response {
         case .ready(let parsed): sheet = parsed; status = nil
-        case .unmatched: canRetry = true; status = "未匹配到当前歌曲 · 点按重试"
-        case .instrumental: status = "纯音乐"
+        // No timed text is a normal result. Cache it for this song without
+        // inserting a row or inviting a retry on every playback tick.
+        case .unavailable, .instrumental, .unmatched: break
         case .permissionDenied: canRetry = true; status = "请在系统设置中允许 Nook 自动化访问音乐"
-        case .unavailable where requested?.player == .apple && !appleFallback:
-            status = "本机没有同步歌词 · 点按选择来源"
-        case .unavailable: canRetry = true; status = "暂无同步歌词 · 点按重试"
         case .offline: canRetry = true; status = "歌词加载失败 · 点按重试"
         }
         notify()
@@ -214,8 +215,7 @@ final class LyricLine: Canvas {
     }
     override func rightMouseDown(with event: NSEvent) { openOptions() }
     private func openOptions() {
-        owner?.show(.options)
-        owner?.options?.select(.lyrics)
+        owner?.store.presentPreferences?(.lyrics)
     }
     var isVisibleForTiming: (IslandPanel) -> Bool = { $0.onDesktop && $0.occlusionState.contains(.visible) }
     private(set) var hasSheet = false
@@ -236,8 +236,58 @@ final class LyricLine: Canvas {
         if two { translation?.frame = NSRect(x: 0, y: 21, width: bounds.width, height: 17) }
     }
 
+    private var showingCue = false
+    private var departing: CALayer?
+
+    private func clearLineMotion() {
+        departing?.removeFromSuperlayer()
+        departing = nil
+        text.layer?.removeAnimation(forKey: "line")
+        translation?.layer?.removeAnimation(forKey: "line")
+    }
+
+    private func liftPreviousLine(duration: Double) {
+        guard let layer else { return }
+        let previous = CALayer()
+        previous.frame = bounds
+        previous.opacity = 0
+        for case let field? in [text, translation] where !field.isHidden && !field.stringValue.isEmpty {
+            let copy = CATextLayer()
+            copy.string = field.attributedStringValue
+            copy.alignmentMode = .center
+            copy.truncationMode = .end
+            copy.contentsScale = window?.backingScaleFactor ?? 2
+            copy.frame = field.frame
+            previous.addSublayer(copy)
+        }
+        departing = previous
+        layer.addSublayer(previous)
+        let exit = IslandMotion.group([
+            IslandMotion.change("opacity", from: 1, to: 0),
+            IslandMotion.change("transform.translation.y", from: 0, to: -5)
+        ], duration: duration, curve: .init(name: .easeOut))
+        CATransaction.setCompletionBlock { [weak self, weak previous] in
+            guard let self, let previous, self.departing === previous else { return }
+            previous.removeFromSuperlayer()
+            self.departing = nil
+        }
+        previous.add(exit, forKey: "exit")
+    }
+
     private func render(_ line: String, translation second: String?, active: Bool, animated: Bool = true) {
-        guard text.stringValue != line || (translation?.stringValue ?? "") != (second ?? "") else { return }
+        if !animated { clearLineMotion() }
+        guard text.stringValue != line || (translation?.stringValue ?? "") != (second ?? "") ||
+                showingCue != active else { return }
+        let animate = animated && active && showingCue && text.stringValue != line &&
+            !isHiddenOrHasHiddenAncestor && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion &&
+            owner?.island.map { isVisibleForTiming($0.panel) } == true
+        let timing = owner?.store.appearance.timing ?? 1
+        showingCue = active
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        clearLineMotion()
+        if animate { liftPreviousLine(duration: 0.155 * timing) }
         if second != nil && translation == nil {
             let field = label("", 11.5, .quietInk, .regular)
             field.alignment = .center
@@ -251,19 +301,18 @@ final class LyricLine: Canvas {
         translation?.isHidden = second == nil
         needsLayout = true
         toolTip = line.isEmpty ? nil : line + (second.map { "\n" + $0 } ?? "")
-        if !animated {
-            text.layer?.removeAnimation(forKey: "line")
-            translation?.layer?.removeAnimation(forKey: "line")
-        } else if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let fade = CATransition()
-            fade.type = .fade
-            fade.duration = 0.16
-            text.layer?.add(fade, forKey: "line")
-            if second != nil { translation?.layer?.add(fade, forKey: "line") }
+        if animate {
+            let enter = IslandMotion.group([
+                IslandMotion.change("opacity", from: 0, to: 1),
+                IslandMotion.change("transform.translation.y", from: 5, to: 0)
+            ], duration: 0.245 * timing)
+            text.layer?.add(enter, forKey: "line")
+            if second != nil { translation?.layer?.add(enter, forKey: "line") }
         }
     }
 
-    func stop() { job?.invalidate(); job = nil }
+    private func stopTimer() { job?.invalidate(); job = nil }
+    func stop() { stopTimer(); clearLineMotion() }
 
     // Dragging never reopens a file, performs a lookup, or advances playback.
     // Sample only the current in-memory sheet, including this song's timing offset.
@@ -285,6 +334,8 @@ final class LyricLine: Canvas {
         let track = owner.media.track
         let library = owner.store.lyrics
         if song?.title != track.title || song?.subtitle != track.subtitle {
+            showingCue = false
+            clearLineMotion()
             song = track
             key = track == Track() ? nil : library.file(track)
         }
@@ -294,7 +345,8 @@ final class LyricLine: Canvas {
             ? LyricSong(track: track, source: owner.media.sourceID, duration: owner.media.time.duration) : nil
         let sheet = library.lookup(key, song: candidate, reader: self)
         hasSheet = sheet != nil
-        let show = key != nil && (hasSheet || automatic)
+        // Reserve space only after receiving timed lyrics or an actionable error.
+        let show = key != nil && (hasSheet || (automatic && library.status != nil))
         let two = library.bilingual && sheet?.isBilingual == true
         let height: CGFloat = two ? 46 : 26
         if isHidden == show || preferredHeight != height {
@@ -310,17 +362,23 @@ final class LyricLine: Canvas {
             button.setAccessibilityLabel(hint)
             button.setAccessibilitySelected(show)
         }
-        guard show else { stop(); return }
-        retry = !hasSheet && library.canRetry
+        retry = show && !hasSheet && library.canRetry
+        guard show else {
+            stop()
+            if !text.stringValue.isEmpty {
+                render("", translation: nil, active: false, animated: false)
+            }
+            return
+        }
         if previewPosition() { return }
         let cue = sheet?.cue(owner.media.time, advance: Double(library.tenths) / 10)
-        let prompt = library.status ?? (owner.media.time.available ? "等待播放器提供曲名和歌手" : "等待播放器提供进度")
+        let prompt = library.status ?? ""
         render(cue.map { $0.text.isEmpty ? "···" : $0.text } ?? prompt,
                translation: two ? cue?.translation : nil, active: cue?.text.isEmpty == false)
         guard let delay = cue?.delay, delay.isFinite, track.playing != false,
-              let panel = owner.island?.panel, isVisibleForTiming(panel) else { stop(); return }
+              let panel = owner.island?.panel, isVisibleForTiming(panel) else { stopTimer(); return }
         if let job, job.isValid, abs(job.fireDate.timeIntervalSinceNow - delay) < 0.01 { return }
-        stop()
+        stopTimer()
         let next = Timer(timeInterval: max(0.016, delay), repeats: false) { [weak self] _ in
             self?.job = nil
             self?.sync()

@@ -16,7 +16,20 @@ extension Dashboard {
     }
 }
 
-extension Island {
+protocol LyricDialogHost: AnyObject {
+    var media: Media { get }
+    var store: Store { get }
+    func withLyricPanel(_ action: () -> NSApplication.ModalResponse) -> NSApplication.ModalResponse
+    func showLyricResult(_ message: String)
+}
+
+extension Island: LyricDialogHost {
+    func showLyricResult(_ message: String) {
+        if expanded { dashboard?.notice(message) }
+    }
+}
+
+extension LyricDialogHost {
     func allowLyrics(_ player: LyricPlayer, fallback: Bool = false) {
         let alert = NSAlert()
         alert.messageText = fallback ? "允许 Apple Music 使用 LRCLIB 补充歌词？" : "开启\(player.name)自动歌词？"
@@ -51,8 +64,8 @@ extension Island {
                 alert.messageText = error
                 alert.window.level = .popUpMenu
                 alert.runModal()
-            } else if self?.expanded == true {
-                self?.dashboard?.notice(source == nil ? "已移除歌词" : "已导入歌词")
+            } else {
+                self?.showLyricResult(source == nil ? "已移除歌词" : "已导入歌词")
             }
         }
     }

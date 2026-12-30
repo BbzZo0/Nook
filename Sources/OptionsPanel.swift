@@ -1,15 +1,9 @@
 import AppKit
 
-/// Only installed while Settings is open. The island still owns all state
-/// and permission prompts, including those belonging to another display.
-final class OptionsPanel: Canvas {
-    enum Section: Int, CaseIterable {
-        case music, lyrics, shelf, sync
-        var title: String { ["音乐", "歌词", "暂存", "同步"][rawValue] }
-    }
-
+/// Functional pages have no dependency on an expanded dashboard or a display.
+final class OptionsPanel: Canvas, FavoriteHost, LyricDialogHost {
     // Preserve native single-selection behavior and keyboard navigation.
-    private final class Picker: NSSegmentedControl {
+    final class Picker: NSSegmentedControl {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func draw(_ dirtyRect: NSRect) {
             let r = bounds.height / 2
@@ -36,8 +30,7 @@ final class OptionsPanel: Canvas {
         }
     }
 
-    // Nonactivating panels dim both states of NSSwitch. Keep a native switch
-    // cell for input and accessibility with a track that stays legible.
+    // Keep the native switch cell for input and accessibility.
     private final class Toggle: NSButton {
         private let track = CALayer()
         private let knob = CALayer()
@@ -115,66 +108,105 @@ final class OptionsPanel: Canvas {
         }
     }
 
-    private weak var owner: Dashboard?
-    private let categories = Picker(labels: Section.allCases.map(\.title),
-        trackingMode: .selectOne, target: nil, action: nil)
-    let close = ActionButton("关闭设置", "xmark", 11, .quietInk)
+    let store: Store
+    let media: Media
+    let section: PreferencePage
     private let rows = Canvas(frame: .zero)
-    private(set) var section = Section.music
     private(set) var showingSources = false
     private(set) var timing: LyricTimingView?
+    var onMessage: ((String) -> Void)?
     private var song = Track()
     private var lines = [CGFloat]()
     private var nextY: CGFloat = 0
-    private var canTime: Bool { owner?.lyric.hasSheet == true && owner?.store.lyrics.enabled == true }
-    var bodyHeight: CGFloat { frame.maxY + 18 }
+    private weak var favoriteButton: ActionButton?
+    private var canTime: Bool { store.lyrics.canAdjust(media.track) }
+    private let art = ArtworkView(frame: .init(x: 15, y: 13, width: 42, height: 42))
 
-    init(owner: Dashboard) {
-        self.owner = owner
-        super.init(frame: CGRect(x: 20, y: 124, width: owner.bounds.width - 40, height: 0))
-        categories.target = self
-        categories.action = #selector(switchSection)
-        categories.segmentStyle = .capsule
-        categories.segmentDistribution = .fillEqually
-        categories.setAccessibilityLabel("设置分类")
-        categories.frame = CGRect(x: 0, y: 0, width: bounds.width - 40, height: 28)
-        close.frame = CGRect(x: bounds.width - 28, y: 0, width: 28, height: 28)
-        close.onPress = { [weak owner] in owner?.closeOptions() }
-        addSubview(categories)
-        addSubview(close)
+    init(store: Store, media: Media, page: PreferencePage) {
+        self.store = store
+        self.media = media
+        self.section = page
+        super.init(frame: CGRect(x: 188, y: 76, width: 434, height: 0))
         addSubview(rows)
-        select(.music)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func switchSection() {
-        if let selection = Section(rawValue: categories.selectedSegment) { select(selection) }
-    }
-
-    func select(_ selection: Section) {
-        section = selection
-        showingSources = false
-        categories.selectedSegment = selection.rawValue
+        let center = NotificationCenter.default
+        switch page {
+        case .lyrics, .music:
+            center.addObserver(self, selector: #selector(mediaChanged), name: Media.didChange, object: media)
+            if page == .lyrics {
+                center.addObserver(self, selector: #selector(lyricsChanged), name: LyricLibrary.changed, object: store.lyrics)
+            }
+        case .shelf:
+            center.addObserver(self, selector: #selector(rebuild), name: Store.didChange, object: store)
+        case .sync:
+            center.addObserver(self, selector: #selector(rebuild), name: Agenda.changed, object: store.agenda)
+            if let reminders = store.reminders {
+                center.addObserver(self, selector: #selector(synced(_:)), name: ReminderSync.status, object: reminders)
+            }
+        default: break
+        }
         rebuild()
     }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { NotificationCenter.default.removeObserver(self) }
 
-    func lyricsChanged() {
-        guard section == .lyrics, !showingSources, let owner else { return }
-        let track = owner.media.track
-        if track.title != song.title || track.subtitle != song.subtitle || canTime != (timing != nil) { rebuild() }
+    @objc private func synced(_ notification: Notification) {
+        if let message = notification.userInfo?["message"] as? String { onMessage?(message) }
+    }
+    private struct LyricState: Equatable {
+        let enabled, bilingual, canTime, hasLocalFile: Bool
+    }
+    private var lyricState: LyricState?
+    private var currentLyricState: LyricState {
+        let library = store.lyrics
+        return LyricState(enabled: library.enabled, bilingual: library.bilingual, canTime: canTime,
+            hasLocalFile: media.hasSongTitle && FileManager.default.fileExists(atPath: library.file(media.track).path))
+    }
+    @objc private func lyricsChanged() {
+        // Keep the calibration buttons under the pointer on repeated clicks.
+        if !showingSources && lyricState != currentLyricState { rebuild() }
+    }
+    @objc private func mediaChanged() {
+        guard !showingSources else { return }
+        if song.title != media.track.title || song.subtitle != media.track.subtitle ||
+            (art.image == nil) != (media.artwork == nil) { rebuild() }
+        else { art.update(media) }
     }
 
-    func agendaChanged() {
-        if section == .sync { rebuild() }
+    var canShowFavorites: Bool { window?.isVisible == true && favoriteButton != nil }
+    func presentFavoriteMenu(_ menu: NSMenu) {
+        guard let button = favoriteButton else { return }
+        menu.popUp(positioning: nil, at: .init(x: button.bounds.maxX - 110, y: button.bounds.height), in: button)
     }
+    func showFavoriteResult(_ message: String, heart: Bool) {
+        onMessage?(message)
+        if heart { art.showHeart() }
+    }
+    func withLyricPanel(_ action: () -> NSApplication.ModalResponse) -> NSApplication.ModalResponse { action() }
+    func showLyricResult(_ message: String) { onMessage?(message) }
+    func back() { showingSources = false; rebuild() }
 
-    private func rebuild() {
-        guard let owner, let island = owner.island else { return }
+    @objc private func rebuild() {
         rows.subviews.forEach { $0.removeFromSuperview() }
         lines.removeAll(keepingCapacity: true)
         nextY = 0
         timing = nil
-        let store = owner.store
+        if (section == .music || section == .lyrics) && !showingSources {
+            song = media.track
+            _ = slot(68)
+            art.update(media)
+            if media.artwork != nil { rows.addSubview(art) }
+            else {
+                let note = NSImageView(frame: art.frame)
+                note.image = symbol("music.note", 22, .quietInk)
+                rows.addSubview(note)
+            }
+            let name = label(media.hasSongTitle ? song.title : "暂无播放", 14, .mainInk, .semibold)
+            let artist = label(media.hasSongTitle ? song.subtitle : "播放音乐后会显示当前曲目", 12, .quietInk)
+            name.frame = .init(x: 70, y: 15, width: 345, height: 20)
+            artist.frame = .init(x: 70, y: 36, width: 345, height: 17)
+            rows.addSubview(name)
+            rows.addSubview(artist)
+        }
         switch section {
         case .music:
             let line = makeRow("播放控制方式", "playpause", detail: "切歌无响应时可选媒体键")
@@ -187,12 +219,21 @@ final class OptionsPanel: Canvas {
             mode.selectedSegment = UserDefaults.standard.bool(forKey: Media.keyMode) ? 1 : 0
             mode.frame = CGRect(x: bounds.width - 133, y: line.midY - 12, width: 120, height: 24)
             rows.addSubview(mode)
-            toggle("实时音柱", "waveform", detail: "收起时跟随播放器的声音变化", on: island.media.rhythmEnabled) {
+            toggle("实时音柱", "waveform", detail: "收起时跟随播放器的声音变化", on: media.rhythmEnabled) {
                 $0.media.rhythmEnabled = $1
             }
-            command("系统音频权限", "lock.shield", verb: "查看…") { $0.audioSettings() }
+            favoriteButton = command("音乐收藏", "heart", disclosure: true) { pane in
+                let menu = NSMenu()
+                pane.addFavoriteItems(to: menu)
+                pane.presentFavoriteMenu(menu)
+            }
+            command("系统音频权限", "lock.shield", verb: "查看…") { _ in
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
         case .lyrics:
-            if showingSources { sources(store.lyrics) } else { lyrics(owner) }
+            if showingSources { sources(store.lyrics) } else { lyrics() }
         case .shelf:
             toggle("拖出成功后移除暂存", "tray.and.arrow.up", detail: "仅移除暂存记录，原文件保留", on: store.removeAfterDrop) {
                 $0.store.removeAfterDrop = $1
@@ -201,19 +242,19 @@ final class OptionsPanel: Canvas {
                 $0.store.clipboard.showPreview = $1
             }
             if store.windows.hasPins {
-                command("屏幕贴图", "rectangle.on.rectangle", verb: "全部关闭") { [weak self] island in
-                    island.store.windows.closePins()
+                command("屏幕贴图", "rectangle.on.rectangle", verb: "全部关闭") { [weak self] pane in
+                    pane.store.windows.closePins()
                     self?.rebuild()
                 }
             }
-            command("文件暂存", "tray", verb: "清空", enabled: !store.files.isEmpty) { [weak self] island in
-                island.store.emptyShelf()
+            command("文件暂存", "tray", verb: "清空", enabled: !store.files.isEmpty) { [weak self] pane in
+                pane.store.emptyShelf()
                 self?.rebuild()
             }
         case .sync:
             if let reminders = store.reminders {
-                toggle("同步待办到提醒事项", "checklist", detail: "新待办会出现在系统「今天」里", on: reminders.enabled) { [weak self] island, on in
-                    island.store.reminders?.enabled = on
+                toggle("同步待办到提醒事项", "checklist", detail: "新待办会出现在系统「今天」里", on: reminders.enabled) { [weak self] pane, on in
+                    pane.store.reminders?.enabled = on
                     self?.rebuild()
                 }
                 command("提醒事项", "arrow.triangle.2.circlepath", verb: "立即同步", enabled: reminders.enabled) {
@@ -222,23 +263,23 @@ final class OptionsPanel: Canvas {
             }
             let agenda = store.agenda
             let note = agenda.state == .denied ? "请在系统设置中允许日历访问" : "读取今日日程，并在会前提醒"
-            toggle("日历与会前提醒", "calendar", detail: note, on: agenda.enabled) { island, on in
-                if on { island.store.agenda.open() } else { island.store.agenda.disable() }
+            toggle("日历与会前提醒", "calendar", detail: note, on: agenda.enabled) { pane, on in
+                if on { pane.store.agenda.open() } else { pane.store.agenda.disable() }
             }
+        case .look, .toolbar, .notifications: return
         }
-        rows.frame = CGRect(x: 0, y: 38, width: bounds.width, height: nextY)
+        rows.frame = CGRect(x: 0, y: 0, width: bounds.width, height: nextY)
         frame.size.height = rows.frame.maxY
         needsDisplay = true
-        if superview != nil { owner.fitLyrics() }
     }
 
     @objc private func selectMode(_ mode: NSSegmentedControl) {
         UserDefaults.standard.set(mode.selectedSegment == 1, forKey: Media.keyMode)
     }
 
-    private func lyrics(_ board: Dashboard) {
-        let library = board.store.lyrics
-        song = board.media.track
+    private func lyrics() {
+        lyricState = currentLyricState
+        let library = store.lyrics
         toggle("显示实时歌词", "text.quote", on: library.enabled) { $0.store.lyrics.enabled = $1 }
         toggle("显示双语歌词", "captions.bubble", on: library.bilingual) { $0.store.lyrics.bilingual = $1 }
         command("歌词来源", "music.note.list", disclosure: true) { [weak self] _ in
@@ -251,25 +292,25 @@ final class OptionsPanel: Canvas {
             rows.addSubview(view)
             timing = view
         }
-        let exists = song != Track() && FileManager.default.fileExists(atPath: library.file(song).path)
-        command("本曲 LRC 文件", "doc.badge.plus", verb: exists ? "替换…" : "导入…", enabled: song != Track()) { island in
-            island.chooseLyrics(island.media.track)
+        let exists = lyricState?.hasLocalFile == true
+        command("本曲 LRC 文件", "doc.badge.plus", verb: exists ? "替换…" : "导入…", enabled: media.hasSongTitle) { pane in
+            pane.chooseLyrics(pane.media.track)
         }
         if exists {
-            command("本地歌词副本", "trash", verb: "移除") { island in island.setLyrics(island.media.track, nil) }
+            command("本地歌词副本", "trash", verb: "移除") { pane in pane.setLyrics(pane.media.track, nil) }
         }
     }
 
     private func sources(_ library: LyricLibrary) {
-        command("返回歌词设置", "chevron.left") { [weak self] _ in self?.select(.lyrics) }
+        command("返回歌词设置", "chevron.left") { [weak self] _ in self?.back() }
         for player in LyricPlayer.allCases {
-            toggle(player.name, player == .browser ? "globe" : "music.note", on: library.allows(player)) { [weak self] island, on in
-                if on { island.allowLyrics(player) } else { island.store.lyrics.allow(player, false) }
+            toggle(player.name, player == .browser ? "globe" : "music.note", on: library.allows(player)) { [weak self] pane, on in
+                if on { pane.allowLyrics(player) } else { pane.store.lyrics.allow(player, false) }
                 self?.rebuild()
             }
             if player == .apple && library.allows(.apple) {
-                toggle("本机缺词时使用 LRCLIB", "text.badge.plus", on: library.appleFallback) { [weak self] island, on in
-                    if on { island.allowLyrics(.apple, fallback: true) } else { island.store.lyrics.appleFallback = false }
+                toggle("本机缺词时使用 LRCLIB", "text.badge.plus", on: library.appleFallback) { [weak self] pane, on in
+                    if on { pane.allowLyrics(.apple, fallback: true) } else { pane.store.lyrics.appleFallback = false }
                     self?.rebuild()
                 }
             }
@@ -283,7 +324,7 @@ final class OptionsPanel: Canvas {
     }
 
     private func makeRow(_ title: String, _ icon: String, detail: String?) -> CGRect {
-        let line = slot(detail == nil ? 40 : 54)
+        let line = slot(showingSources ? 43 : (detail != nil ? 61 : (section == .lyrics ? 43 : 52)))
         let glyph = NSImageView(frame: CGRect(x: 12, y: line.midY - 9, width: 18, height: 18))
         glyph.image = symbol(icon, 13, .quietInk)
         glyph.imageScaling = .scaleProportionallyDown
@@ -300,25 +341,27 @@ final class OptionsPanel: Canvas {
     }
 
     private func toggle(_ name: String, _ icon: String, detail: String? = nil, on: Bool,
-                        change: @escaping (Island, Bool) -> Void) {
+                        change: @escaping (OptionsPanel, Bool) -> Void) {
         let line = makeRow(name, icon, detail: detail)
         let control = Toggle(name: name, on: on)
         control.frame.origin = CGPoint(x: bounds.width - control.frame.width - 7,
                                        y: round(line.midY - control.frame.height / 2))
-        control.change = { [weak island = owner?.island] value in
-            if let island { change(island, value) }
+        control.change = { [weak self] value in
+            if let self { change(self, value) }
         }
         rows.addSubview(control)
     }
 
+    @discardableResult
     private func command(_ title: String, _ icon: String, disclosure: Bool = false, verb: String? = nil, enabled: Bool = true,
-                         action: @escaping (Island) -> Void) {
+                         action: @escaping (OptionsPanel) -> Void) -> ActionButton {
         let button = Command(title, icon: icon, disclosure: disclosure, verb: verb, enabled: enabled)
-        button.frame = slot(40)
-        button.onPress = { [weak island = owner?.island] in
-            if let island, enabled { action(island) }
+        button.frame = slot(section == .lyrics ? 43 : 52)
+        button.onPress = { [weak self] in
+            if let self, enabled { action(self) }
         }
         rows.addSubview(button)
+        return button
     }
 
     override func draw(_ dirtyRect: NSRect) {

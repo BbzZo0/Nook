@@ -7,7 +7,7 @@ struct TabSwipe {
     private var delta: CGPoint?
 
     mutating func move(x: CGFloat, y: CGFloat, phase: NSEvent.Phase,
-                       eligible: Bool, from page: Page) -> Page? {
+                       eligible: Bool, from page: Page, order: [Page] = [.todos, .shelf, .codex]) -> Page? {
         if phase.contains(.began) { delta = .zero }
         guard eligible, !phase.contains(.cancelled), !phase.contains(.ended),
               !phase.isEmpty, var travel = delta else {
@@ -24,12 +24,10 @@ struct TabSwipe {
         guard abs(travel.x) >= 44, abs(travel.x) > abs(travel.y) * 1.8 else { return nil }
         delta = nil
         let next = travel.x < 0
-        switch page {
-        case .todos, .agenda: return next ? .shelf : nil
-        case .shelf, .screenshots, .clipboard: return next ? .codex : .todos
-        case .codex: return next ? nil : .shelf
-        default: return nil
-        }
+        let active: Page = page.isHistory ? .shelf : (page == .agenda ? .todos : page)
+        guard let index = order.firstIndex(of: active) else { return nil }
+        let target = index + (next ? 1 : -1)
+        return order.indices.contains(target) ? order[target] : nil
     }
 }
 

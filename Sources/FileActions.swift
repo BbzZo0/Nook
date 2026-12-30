@@ -22,6 +22,7 @@ struct FileIssue: LocalizedError {
 
 enum FileAction {
     case archive, extract, merge, convert(ShelfImage), rename(String)
+    case transform(QuickTransform), numbered(String), link(URL, qr: Bool)
 
     static func extractionName(_ url: URL) -> String? {
         let suffixes = [".tar.bz2", ".tar.gz", ".tar.xz", ".zip", ".7z", ".rar", ".tar", ".tgz", ".tbz", ".tbz2", ".txz"]
@@ -52,11 +53,21 @@ enum FileAction {
 
     func run(_ urls: [URL], folder: URL = FileAction.destination) throws -> URL {
         let fm = FileManager.default
+        if case let .link(url, qr) = self { return try Self.saveLink(url, qr: qr, folder: folder) }
         guard let first = urls.first, urls.allSatisfy({ $0.isFileURL && !$0.lastPathComponent.isEmpty &&
             $0.path != "/" && fm.fileExists(atPath: $0.path) }) else { throw FileIssue("原文件已移动或不可用") }
         let stem = first.deletingPathExtension().lastPathComponent
         let output: (name: String, ext: String)
         switch self {
+        case .link: preconditionFailure()
+        case .numbered(let prefix):
+            guard QuickDrop.validPrefix(prefix), (2...ShelfLogic.maxItems).contains(urls.count),
+                  try urls.allSatisfy({ try $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true })
+            else { throw FileIssue("请使用有效的名称，并且只选择普通文件") }
+            output = (prefix, "")
+        case .transform(let task):
+            guard urls.count == 1 else { throw FileIssue("请只选择一个文件") }
+            output = (stem + " " + task.suffix, task.ext)
         case .rename(let name):
             guard urls.count == 1, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   name != ".", name != "..", !name.contains("/"), !name.contains(":"),
@@ -92,6 +103,15 @@ enum FileAction {
         let ext = directory ? "" : "." + output.ext
         var result = stage.appendingPathComponent("output" + ext, isDirectory: directory)
         switch self {
+        case .link: preconditionFailure()
+        case .numbered(let prefix):
+            try fm.createDirectory(at: result, withIntermediateDirectories: false)
+            for (index, file) in urls.enumerated() {
+                var target = result.appendingPathComponent(prefix + String(format: "-%03d", index + 1))
+                if !file.pathExtension.isEmpty { target.appendPathExtension(file.pathExtension) }
+                try fm.copyItem(at: file, to: target)
+            }
+        case .transform(let task): try task.run(first, to: result)
         case .archive: try Self.compress(urls, into: result)
         case .extract:
             try Self.unpack(first, into: result)
@@ -105,9 +125,31 @@ enum FileAction {
         case .convert(let format): try Self.convertImage(first, format, into: result)
         case .rename: preconditionFailure()
         }
+        return try Self.publish(result, name: output.name, ext: ext, folder: folder)
+    }
+
+    private static func saveLink(_ url: URL, qr: Bool, folder: URL) throws -> URL {
+        guard QuickDrop.isWeb(url) else { throw FileIssue("请使用网页链接") }
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stage = folder.appendingPathComponent(".nook-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: stage) }
+        let result = stage.appendingPathComponent(qr ? "link.png" : "link.webloc")
+        if qr {
+            let input = stage.appendingPathComponent("url.txt")
+            try Data(url.absoluteString.utf8).write(to: input)
+            try QuickTransform.qr.run(input, to: result)
+        } else {
+            try PropertyListSerialization.data(fromPropertyList: ["URL":url.absoluteString], format: .xml, options: 0).write(to: result)
+        }
+        return try publish(result, name: qr ? "网页二维码" : "稍后阅读", ext: qr ? ".png" : ".webloc", folder: folder)
+    }
+
+    private static func publish(_ result: URL, name: String, ext: String, folder: URL) throws -> URL {
         for i in 1...10000 {
             let suffix = i == 1 ? "" : " \(i)"
-            let target = folder.appendingPathComponent(output.name + suffix + ext, isDirectory: directory)
+            let target = folder.appendingPathComponent(name + suffix + ext, isDirectory: ext.isEmpty)
             if try Self.move(result, to: target) { return target }
         }
         throw FileIssue("同名文件过多，请整理「下载/Nook」")

@@ -121,6 +121,13 @@ extension Dashboard {
                 let menu = SoundOutput.menu(for: outputs, current: current) { [weak self] device in
                     self?.changeOutput(to: device)
                 }
+                menu.insertItem(.separator(), at: 0)
+                let favorites = NSMenu()
+                addFavoriteItems(to: favorites)
+                for item in favorites.items.reversed() {
+                    favorites.removeItem(item)
+                    menu.insertItem(item, at: 0)
+                }
                 island.showAnchoredMenu(menu, anchor: anchor)
             }
         }

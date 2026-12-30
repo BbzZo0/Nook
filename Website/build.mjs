@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 const base = 'https://bbzzo0.github.io/Nook/'
 const repo = 'https://github.com/BbzZo0/Nook'
 const docs = repo + '/blob/main/'
-const version = '1.16.5'
+const version = '1.17.6'
 const release = repo + '/releases/tag/v' + version
 const dmg = repo + `/releases/download/v${version}/Nook-${version}-arm64-adhoc.dmg`
 const out = fileURLToPath(new URL('../build/site/',import.meta.url))

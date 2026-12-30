@@ -59,12 +59,32 @@ extension NookTests {
         // performing menu actions in the command-line runner without NSApp.run.
         island.panel.orderOut(nil)
         weak var released: OptionsPanel?
+        weak var closed: PreferencesPanel?
         autoreleasepool {
+            let settings = PreferencesPanel(store: store, media: island.media)
+            closed = settings
+            var requests = [PreferencePage]()
+            store.presentPreferences = { [weak settings] page in
+                requests.append(page)
+                settings?.select(page)
+            }
             let menu = island.makeOptionsMenu()
             menu.performActionForItem(at: menu.indexOfItem(withTitle: "设置…"))
-            let pane = board.options!
+            precondition(requests == [.look] && settings.page == .look && settings.options == nil)
+            precondition(board.page == .todos && island.expanded && island.pinned)
+            let compact = island.geometry.rect(false)
+            island.collapse(animated: false)
+            var sidebar = [NSButton]()
+            func collect(_ view: NSView) {
+                if let button = view as? NSButton, button.accessibilityRole() == .radioButton { sidebar.append(button) }
+                view.subviews.forEach(collect)
+            }
+            collect(settings.contentView!)
+            precondition(sidebar.count == 7)
+            sidebar[PreferencePage.music.rawValue].performClick(nil)
+            precondition(settings.page == .music)
+            var pane = settings.options!
             released = pane
-            precondition(board.page == .options && pane.section == .music)
             func controls<T: NSView>(_ type: T.Type) -> [T] {
                 pane.subviews.flatMap(\.subviews).compactMap { $0 as? T }
             }
@@ -78,9 +98,8 @@ extension NookTests {
                 precondition(UserDefaults.standard.bool(forKey: Media.keyMode) == (index == 1))
                 precondition(mode.isSelected(forSegment: index) && !mode.isSelected(forSegment: 1-index))
             }
-            let categories = pane.subviews.compactMap { $0 as? NSSegmentedControl }.first!
-            categories.selectedSegment = OptionsPanel.Section.shelf.rawValue
-            categories.sendAction(categories.action, to: categories.target)
+            sidebar[PreferencePage.shelf.rawValue].performClick(nil)
+            pane = settings.options!
             precondition(pane.section == .shelf)
             let toggles = controls(NSButton.self).filter { !($0 is ActionButton) }
             precondition(toggles.count == 2 && toggles[0].state == .on && toggles[1].state == .off)
@@ -88,23 +107,30 @@ extension NookTests {
             precondition(!store.removeAfterDrop && !store.clipboard.showPreview)
             toggles[1].performClick(nil)
             precondition(!store.removeAfterDrop && store.clipboard.showPreview)
-            pane.select(.lyrics)
+            settings.select(.lyrics)
+            pane = settings.options!
             let sources = controls(ActionButton.self).first { $0.toolTip == "歌词来源" }!
             sources.performClick(nil)
             precondition(pane.showingSources)
             precondition(controls(NSButton.self).filter { !($0 is ActionButton) }.count == LyricPlayer.allCases.count)
+            settings.cancelOperation(nil)
+            precondition(!pane.showingSources && settings.page == .lyrics)
             for _ in 0..<15 {
-                for section in OptionsPanel.Section.allCases {
-                    pane.select(section)
-                    precondition(board.frame.height == pane.bodyHeight + board.lyricHeight)
-                    precondition(pane.frame.maxY + 18 == pane.bodyHeight && pane.frame.width == board.bounds.width - 40)
+                for page in PreferencePage.allCases {
+                    settings.select(page)
+                    precondition((settings.options == nil) == page.showsPreview)
+                    if let child = settings.options {
+                        precondition(child.section == page && child.frame.width == 434 && child.frame.maxY < 438)
+                    }
+                    precondition(!island.expanded && island.panel.frame == compact)
                 }
             }
-            pane.close.performClick(nil)
+            settings.close()
+            store.presentPreferences = nil
             precondition(board.page == .todos && board.entry.stringValue == "待办草稿")
         }
         settle(0.12)
-        precondition(released == nil && board.options == nil)
-        print("PASS — menu, settings categories, independent switches, player sources, back navigation and panel release")
+        precondition(released == nil && closed == nil)
+        print("PASS — direct settings window, seven sidebar items, switches, sources, draft preservation and window release")
     }
 }

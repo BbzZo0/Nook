@@ -149,6 +149,9 @@ final class PagePicker: Canvas {
     let codex = ActionButton("Codex 最近会话")
     var onSelect: ((Page) -> Void)?
     private let selection = CAGradientLayer()
+    private let glass = CALayer()
+    private var layoutOrder = ToolbarItem.allCases
+    private var timing = 1.0
     private var selectedPage: Page?
     private var counts = (-1, -1)
 
@@ -156,7 +159,6 @@ final class PagePicker: Canvas {
         super.init(frame: .init(x: 0, y: 0, width: 3 * slotWidth, height: 32))
         wantsLayer = true
         // Inset only the glass and artwork. Each whole segment stays clickable.
-        let glass = CALayer()
         glass.frame = bounds.insetBy(dx: 0, dy: 2)
         glass.backgroundColor = NSColor.ink(0xFFFFFF, 0.052).cgColor
         glass.cornerRadius = glass.bounds.midY
@@ -178,6 +180,27 @@ final class PagePicker: Canvas {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    func arrange(_ style: IslandPreferences) {
+        timing = style.timing
+        let visible = style.visible
+        guard visible != layoutOrder else { return }
+        layoutOrder = visible
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let width = todos.frame.width
+        frame.size.width = width * CGFloat(visible.count)
+        glass.frame = bounds.insetBy(dx: 0, dy: 2)
+        for (item, button) in [(ToolbarItem.tasks,todos),(.shelf,shelf),(.chats,codex)] {
+            button.isHidden = !visible.contains(item)
+            if let index = visible.firstIndex(of: item) { button.frame.origin.x = width * CGFloat(index) }
+        }
+        if let selected = selectedPage {
+            selectedPage = nil
+            update(page: selected, tasks: counts.0, files: counts.1)
+        }
+        CATransaction.commit()
+    }
+
     func update(page: Page, tasks: Int, files: Int) {
         if counts.0 != tasks { count(tasks, for: todos, title: "待办") }
         if counts.1 != files { count(files, for: shelf, title: "文件、截图与剪贴板") }
@@ -191,19 +214,26 @@ final class PagePicker: Canvas {
             button.setAccessibilitySelected(button === active)
         }
 
+        selection.isHidden = active.isHidden
+        Self.slide(selection, to: active.frame.midX, timing: timing,
+                   animated: previous != nil && window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+
+    static func slide(_ selection: CALayer, to center: CGFloat, timing: Double, animated: Bool) {
+        guard selection.position.x != center || !animated else { return }
         let start = selection.presentation()?.position.x ?? selection.position.x
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         selection.removeAnimation(forKey: "slide")
-        selection.position.x = active.frame.midX
-        if previous != nil, window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        selection.position.x = center
+        if animated, abs(start - center) > 0.1 {
             let slide = CABasicAnimation(keyPath: "position.x")
             slide.fromValue = start
             slide.toValue = selection.position.x
             // Spread movement over the whole slide. A very long ease-out
             // produced identical pixels before the indicator actually stopped.
             slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.65, 0.4, 1)
-            slide.duration = 0.18
+            slide.duration = 0.18 * timing
             selection.add(slide, forKey: "slide")
         }
         CATransaction.commit()

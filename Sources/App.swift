@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var deferredDownloads = DeferredDownloads()
     private var downloadNotices: Bool { !UserDefaults.standard.bool(forKey: "disableDownloads") }
     private let updater = Updater()
+    private var preferencesPanel: PreferencesPanel?
     private var shortcutEnabled = !UserDefaults.standard.bool(forKey: "disableSearchShortcut")
     private var shortcutUnavailable = false
     private lazy var searchShortcut = SearchShortcut { [weak self] in self?.toggleSearch() }
@@ -29,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: "Nook 灵动岛")
         item.button?.toolTip = "Nook 灵动岛"
         statusItem = item
+        store.presentPreferences = { [weak self] page in self?.showPreferences(page) }
         updater.changed = { [weak self] in self?.makeMenu() }
         updater.busy = { [weak self] in
             guard let self else { return true }
@@ -222,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for screen in NSScreen.screens {
             guard let id = screen.deviceDescription[.init("NSScreenNumber")] as? CGDirectDisplayID else { continue }
             var geometry = Geometry(screen)
+            geometry.style = previous[id]?.geometry.style ?? store.appearance
             geometry.bodyHeight = previous[id]?.geometry.bodyHeight ?? geometry.bodyHeight
             let old = previous.removeValue(forKey: id)
             let island: Island
@@ -243,6 +246,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         spaceChanged()
     }
 
+    @objc private func preferences() { showPreferences(.look) }
+    private func showPreferences(_ page: PreferencePage) {
+        if preferencesPanel == nil {
+            let panel = PreferencesPanel(store: store, media: media)
+            panel.onClose = { [weak self] in self?.preferencesPanel = nil }
+            preferencesPanel = panel
+        }
+        preferencesPanel?.present(page)
+    }
+
     private func makeMenu() {
         let menu = NSMenu()
         func add(_ name: String, _ selector: Selector, _ key: String = "") {
@@ -258,6 +271,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("剪贴板历史", #selector(clips))
         add("番茄钟与今日统计", #selector(timerSettings))
         menu.addItem(.separator())
+        add("设置…", #selector(preferences), ",")
+        menu.items.last?.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
         add("下载完成提醒", #selector(toggleDownloads))
         menu.items.last?.state = downloadNotices ? .on : .off
         add(shortcutUnavailable ? "搜索快捷键 ⇧⌘空格（不可用）" : "搜索快捷键 ⇧⌘空格", #selector(toggleShortcut))
@@ -272,7 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.items.last?.state = alertsEnabled ? .on : .off
         add("蓝牙耳机连接提醒", #selector(toggleHeadphones))
         menu.items.last?.state = headphoneAlerts ? .on : .off
-        add("常驻耳机电量", #selector(toggleCharge))
+        add("展开时显示耳机电量", #selector(toggleCharge))
         menu.items.last?.state = persistentCharge ? .on : .off
         if (headphoneAlerts || persistentCharge) && visible { add("查看耳机电量", #selector(showBattery)) }
         add(visible ? "隐藏灵动岛" : "显示灵动岛", #selector(toggle))
@@ -376,6 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        preferencesPanel?.close()
         searchShortcut.stop()
         updater.stop()
         stopDownloads()

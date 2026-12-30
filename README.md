@@ -2,11 +2,11 @@
 <p align="center">把音乐、暂存文件和今日待办收进屏幕顶边。没有刘海的显示器也能用。</p>
 
 <p align="center">
-  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.16.5/Nook-1.16.5-arm64-adhoc.dmg">↓ 下载 macOS 预览版 (DMG · v1.16.5)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/">官网与交互演示</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.16.5">版本说明</a>　·　<a href="README.en.md">English</a>
+  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.17.6/Nook-1.17.6-arm64-adhoc.dmg">↓ 下载 macOS 预览版 (DMG · v1.17.6)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/">官网与交互演示</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.17.6">版本说明</a>　·　<a href="README.en.md">English</a>
 </p>
 <p align="center"><sub>Apple 芯片 · macOS 14 或更高版本 · 简体中文界面</sub></p>
 
-预览版采用临时签名，未经 Apple 公证，macOS 可能阻止打开。[SHA-256 校验文件](https://github.com/BbzZo0/Nook/releases/download/v1.16.5/Nook-1.16.5-arm64-adhoc.dmg.sha256) · [本机构建](Docs/BUILD.md)
+预览版采用临时签名，未经 Apple 公证，macOS 可能阻止打开。[SHA-256 校验文件](https://github.com/BbzZo0/Nook/releases/download/v1.17.6/Nook-1.17.6-arm64-adhoc.dmg.sha256) · [本机构建](Docs/BUILD.md)
 
 <p align="center">
   <a href="https://bbzzo0.github.io/Nook/#demo"><img src="Docs/Nook-demo.gif" width="100%" alt="Nook 展开，显示播放进度、今日待办和文件暂存，随后收回屏幕顶部"></a>
@@ -24,11 +24,11 @@
 
 | 想做的事 | 在哪里操作 |
 | --- | --- |
-| 切歌、调整进度 | 展开播放器，拖动封面下方的进度条。收起后可显示实时音柱和耳机电量。 |
+| 切歌、调整进度 | 展开播放器，拖动封面下方的进度条或查看耳机电量。收起后可显示小封面和实时音柱。 |
 | 暂存文件 | 拖到屏幕顶边。按空格预览，右键可隔空投送、解压、压缩、合并 PDF 或转换图片。 |
 | 从截图里提取文字 | 用常用工具复制图片，打开「托盘 → 截图」。右键可识别文字或贴屏。文字和链接另存于「剪贴板」。 |
 | 安排今天 | 添加待办并同步到提醒事项「今天」，从待办旁启动专注计时。点日期可查看、新建或删除日程，打开会议链接。 |
-| 查看 Codex 进度 | 收起时看状态环和完成对勾。展开后点 Codex 图标，选择会话跳转。此功能需要本机 Codex 桌面客户端。 |
+| 查看 Codex 进度 | 收起时，交叉轨道表示工作中，方括号内的感叹号表示等待确认，像素消息框表示等待回复，日出表示完成未读。展开后点 Codex 图标，选择会话跳转。此功能需要本机 Codex 桌面客户端。 |
 | 会前整理 | 选择「… → 镜子」打开圆形前置相机预览。滚动或捏合可放大，收起面板即停止预览。 |
 
 <details>

@@ -230,8 +230,9 @@ extension NookTests {
         precondition(weakMonitor == nil)
         island.surface.layoutSubtreeIfNeeded()
         let compact = island.surface.capsule
-        precondition(compact.battery.charge?.level == 78 && compact.levels.small && !board.chargeBadge.isHidden)
-        precondition(compact.battery.frame.midX + compact.cover.frame.midX == compact.bounds.width)
+        precondition(board.chargeBadge.charge?.level == 78 && !board.chargeBadge.isHidden)
+        precondition(!compact.subviews.contains { $0 is ChargeView })
+        precondition(compact.levels.frame.midX + compact.cover.frame.midX == compact.bounds.width)
         let small = Picture.decode(bytes, maxEdge:96)!
         media.receive(MediaSnapshot(title:"Track", artist:"演示", playing:true, cover:small))
         precondition(board.cover.image === small && compact.cover.image === small)
@@ -246,9 +247,10 @@ extension NookTests {
         precondition(compact.cover.hitTest(compact.cover.frame.origin) == nil)
         precondition(!board.tabs.isHidden && !board.scroll.isHidden && !board.playback.isHidden && !board.progress.isHidden)
         store.charge = nil
-        precondition(board.chargeBadge.isHidden && compact.battery.isHidden)
+        precondition(board.chargeBadge.isHidden && compact.cover.image === small)
+        precondition(compact.levels.isHidden == !media.rhythmEnabled)
         island.collapse(animated:false)
-        print("PASS — async rename, menu selection, headset samples, mirrored slots, passive compact cover and rounded corners")
+        print("PASS — async rename, menu selection, headset samples, mirrored slots, inactive compact cover while open and rounded corners")
 
         let zoom = URL(string:"https://us02web.zoom.us/j/123456?pwd=Example")!
         let meet = URL(string:"https://meeting.tencent.com/dm/Room")!

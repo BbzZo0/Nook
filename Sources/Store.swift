@@ -48,6 +48,14 @@ final class Store: NSObject {
         }
     }
     private let preferences: UserDefaults?
+    var presentPreferences: ((PreferencePage) -> Void)?
+    var appearance: IslandPreferences {
+        didSet {
+            guard oldValue != appearance else { return }
+            preferences?.set(try? JSONEncoder().encode(appearance), forKey: IslandPreferences.key)
+            NotificationCenter.default.post(name: IslandPreferences.changed, object: self)
+        }
+    }
     var smartHover: Bool {
         didSet { preferences?.set(!smartHover, forKey: "disableSmartHover") }
     }
@@ -72,6 +80,7 @@ final class Store: NSObject {
     private let file: URL
     lazy var lyrics = LyricLibrary(folder: file.deletingLastPathComponent().appendingPathComponent("Lyrics"),
                                     defaults: preferences)
+    lazy var favorites = SongLibrary(file: file.deletingLastPathComponent().appendingPathComponent("favorites.json"))
     lazy var groups = FileGroups(file: file.deletingLastPathComponent().appendingPathComponent("groups.json"))
     // Views on different displays may be hidden during a change. Keep only
     // revision numbers in their render keys, never a second copy of the list.
@@ -98,6 +107,7 @@ final class Store: NSObject {
         smartScenes = defaults?.bool(forKey: "disableSmartScenes") != true
         self.agenda = agenda ?? Agenda(defaults: defaults)
         preferences = defaults
+        appearance = IslandPreferences.read(defaults)
         smartHover = defaults?.bool(forKey: "disableSmartHover") != true
         swipeTabs = defaults?.bool(forKey: "disableTabSwipe") != true
         removeAfterDrop = defaults?.bool(forKey: "keepDroppedFiles") != true
@@ -194,18 +204,30 @@ final class Store: NSObject {
 
     func process(_ action: FileAction, items: [ShelfItem], folder: URL = FileAction.destination,
                  done: @escaping (Result<URL, Error>) -> Void) {
-        guard !processingFiles, let first = items.first, items.allSatisfy(files.contains) else {
+        guard !processingFiles, !items.isEmpty, items.allSatisfy(files.contains) else {
             done(.failure(FileIssue("文件正在处理或已移出暂存")))
             return
         }
+        runAction(action, urls: items.map(\.url), folder: folder, done: done)
+    }
+
+    func processDrop(_ action: FileAction, urls: [URL], folder: URL = FileAction.destination,
+                     done: @escaping (Result<URL, Error>) -> Void) {
+        guard !processingFiles, !urls.isEmpty else { done(.failure(FileIssue("请等待当前处理完成"))); return }
+        if case .rename = action { done(.failure(FileIssue("请先暂存文件再重命名"))); return }
+        runAction(action, urls: urls, folder: folder, done: done)
+    }
+
+    private func runAction(_ action: FileAction, urls: [URL], folder: URL,
+                           done: @escaping (Result<URL, Error>) -> Void) {
         processingFiles = true
         announce()
         DispatchQueue.global(qos: .utility).async { [self] in
-            let result = Result { try autoreleasepool { try action.run(items.map(\.url), folder: folder) } }
+            let result = Result { try autoreleasepool { try action.run(urls, folder: folder) } }
             DispatchQueue.main.async { [self] in
                 processingFiles = false
                 if case .success(let output) = result {
-                    if case .rename = action { updatePaths(from: first.url, to: output) }
+                    if case .rename = action { updatePaths(from: urls[0], to: output) }
                     else { files = ShelfLogic.adding([output], to: files) }
                 }
                 announce()

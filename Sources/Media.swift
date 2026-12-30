@@ -106,6 +106,28 @@ final class Media: NSObject {
         let matches = NSRunningApplication.runningApplications(withBundleIdentifier: sourceID).filter(visible)
         return matches.count == 1 ? matches.first : nil
     }
+    // The nonactivating island is normally in the background. Ask Launch
+    // Services to reopen the existing app, including a hidden or closed window.
+    var activatePlayer: (NSRunningApplication, @escaping (Bool) -> Void) -> Void = { player, done in
+        guard !player.isTerminated else { done(false); return }
+        if NSApp.isActive { NSApp.yieldActivation(to: player) }
+        if player.isHidden { player.unhide() }
+        guard let url = player.bundleURL else { done(player.activate(options: [])); return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        config.createsNewApplicationInstance = false
+        config.promptsUserIfNeeded = false
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { running, error in
+            DispatchQueue.main.async {
+                if error == nil, running?.processIdentifier == player.processIdentifier {
+                    done(true)
+                } else {
+                    done(!player.isTerminated && player.activate(options: []))
+                }
+            }
+        }
+    }
+
     var rhythmEnabled: Bool {
         get { !UserDefaults.standard.bool(forKey: "disableRhythm") }
         set {
@@ -183,7 +205,8 @@ final class Media: NSObject {
         let playerChanged = playerPID != info.pid || sourceID != (info.parent ?? info.bundle)
         let switchingPlayers = playerChanged && playerPID != nil && info.pid != nil
         let hadArtist = hasLyricMetadata
-        hasLyricMetadata = info.artist?.isEmpty == false && info.title?.isEmpty == false
+        hasSongTitle = info.title?.isEmpty == false
+        hasLyricMetadata = info.artist?.isEmpty == false && hasSongTitle
         sourceID = info.parent ?? info.bundle
         playerPID = info.pid
         let coverChanged = updateCover(info.cover, allowDelay: allowCoverDelay && !switchingPlayers)
@@ -220,6 +243,7 @@ final class Media: NSObject {
     }
 
     private(set) var sourceID: String?
+    private(set) var hasSongTitle = false
     private(set) var hasLyricMetadata = false
 
     override init() {
@@ -248,7 +272,10 @@ final class Media: NSObject {
             observedTracks[id] = Track(title: name, subtitle: artist ?? (id == "com.apple.Music" ? "音乐" : "Spotify"),
                                         playing: state == "Playing")
         }
-        if sourceID == id, let current = observedTracks[id] { publish(current) }
+        if sourceID == id {
+            hasSongTitle = observedTracks[id] != nil
+            if let current = observedTracks[id] { publish(current) }
+        }
     }
 
     private func publish(_ value: Track, force: Bool = false) {
@@ -325,6 +352,7 @@ final class Media: NSObject {
                 self.reading = false
                 guard self.feed?.active != true else { self.retry = false; return }
                 self.sourceID = id
+                self.hasSongTitle = title?.isEmpty == false || id.flatMap { self.observedTracks[$0] } != nil
                 let name = id == "com.netease.163music" ? "网易云音乐" : app
                 if let title, !title.isEmpty {
                     self.publish(Track(title: title, subtitle: artist ?? name ?? "系统播放器",

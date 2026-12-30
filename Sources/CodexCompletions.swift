@@ -87,23 +87,32 @@ final class CodexCompletions {
             if initial { self.cursor = CompletionCursor() }
             guard let events = self.cursor.read(self.database) else { return false }
             let index = CodexIndex(home: self.database.deletingLastPathComponent())
+            // Deliver a completion before clearing its live state in the same
+            // main-queue turn, keeping the audio meter out of the transition.
+            var activity: [String: CodexActivity]?
+            var updates = [CodexCompletion]()
+            defer {
+                if !updates.isEmpty || activity != nil {
+                    DispatchQueue.main.async { [weak self, activity, updates] in
+                        if !updates.isEmpty { self?.notify(updates) }
+                        if let activity { self?.onActivity?(activity) }
+                    }
+                }
+            }
             if self.onActivity != nil, let states = CodexActivity.read(self.database),
                let live = index.resolveActivity(states), live != self.lastLive {
                 self.lastLive = live
-                DispatchQueue.main.async { [weak self] in self?.onActivity?(live) }
+                activity = live
             }
             // Baseline the cursor without replaying tasks completed before launch.
             guard !initial, !events.isEmpty else { return true }
-            var updates = index.resolve(events)
+            updates = index.resolve(events)
             // A conversation already in view can be read before this batch arrives.
             let latest = Dictionary(updates.map { ($0.thread, $0.turn) }, uniquingKeysWith: { _, new in new })
             if let read = index.readTurns(latest) {
                 for i in updates.indices {
                     updates[i].alreadyRead = read[updates[i].thread] == updates[i].turn
                 }
-            }
-            if !updates.isEmpty {
-                DispatchQueue.main.async { [weak self, updates] in self?.notify(updates) }
             }
             return true
         }

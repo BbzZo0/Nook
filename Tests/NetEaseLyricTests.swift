@@ -37,6 +37,8 @@ extension NookTests {
         let sample = Data(#"{"code":200,"lrc":{"lyric":"[00:00.00]示例甲\n[00:01.00]示例乙"}}"#.utf8)
         guard case .ready(let lines) = NetEaseLyrics.parse(sample),
               case .instrumental = NetEaseLyrics.parse(Data(#"{"code":200,"nolyric":true}"#.utf8)),
+              case .instrumental = NetEaseLyrics.parse(Data(#"{"code":200,"lrc":{"lyric":"[00:00]纯音乐，请欣赏"}}"#.utf8)),
+              case .unavailable = NetEaseLyrics.parse(Data(#"{"code":200,"lrc":{"lyric":"无时间轴"}}"#.utf8)),
               case .unavailable = NetEaseLyrics.parse(Data("{}".utf8)) else { preconditionFailure() }
         print("PASS — local player lookup by title, artist and duration, ambiguous IDs, text-only request and response")
         let store = Store(file: root.appendingPathComponent("tasks.json"))
@@ -48,6 +50,10 @@ extension NookTests {
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 return .offline
             }
+            if song.title == "Instrumental" { return .instrumental }
+            if song.title == "Untimed" { return .unavailable }
+            if song.title == "No match" { return .unmatched }
+            if song.title == "Offline" { return .offline }
             return .ready(lines)
         }
         let island = Island(geometry: Geometry(NSScreen.screens[0]), store: store, media: Media(), inbox: CodexInbox(home: root))
@@ -112,5 +118,22 @@ extension NookTests {
         RunLoop.main.run(until: .init(timeIntervalSinceNow: 0.3))
         precondition(calls.titles.count == count + 1)
         print("PASS — opted-in player, stale reply, seek, header toggle, offline priority and collapsed state")
+        for name in ["Instrumental", "Untimed", "No match"] {
+            play("Offline")
+            wait { store.lyrics.canRetry && !view.lyric.isHidden }
+            precondition(label.stringValue.contains("重试"))
+            play(name)
+            precondition(view.lyric.isHidden && view.frame.height == h)
+            wait { calls.titles.last == name }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+            play(name, at: 2)
+            precondition(!store.lyrics.canRetry && store.lyrics.status == nil && label.stringValue.isEmpty)
+            precondition(view.lyric.isHidden && view.lyricHeight == 0 && !view.lyricButton.isHidden)
+            precondition(view.frame.height == h && store.lyrics.enabled)
+        }
+        play("With lyrics")
+        wait { view.lyric.hasSheet }
+        precondition(!view.lyric.isHidden && label.stringValue == "示例甲" && view.frame.height == h + 26)
+        print("PASS — silent instrumental and untimed tracks, network retry and automatic lyrics on next song")
     }
 }

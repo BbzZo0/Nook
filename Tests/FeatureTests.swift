@@ -69,9 +69,11 @@ extension NookTests {
                      && board.lyric.frame.maxY < board.progress.convert(board.progress.bounds, to: board).minY)
         let text = board.lyric.subviews.first as! NSTextField
         precondition(text.stringValue == "乙" && (board.lyric.subviews.last as? NSTextField)?.stringValue == "B")
-        board.show(.options)
-        board.options!.select(.lyrics)
-        let timing = board.options!.timing!
+        let settings = PreferencesPanel(store: store, media: media)
+        store.presentPreferences = { [weak settings] in settings?.select($0) }
+        board.lyric.rightMouseDown(with: NSEvent())
+        precondition(settings.page == .lyrics && board.page == .shelf)
+        let timing = settings.options!.timing!
         timing.laterLyrics()
         precondition(text.stringValue == "甲" && media.time.elapsed == 2 && store.lyrics.tenths == -2)
         timing.earlierLyrics()
@@ -79,8 +81,9 @@ extension NookTests {
         timing.earlierLyrics()
         timing.resetLyrics()
         precondition(store.lyrics.tenths == 0)
-        board.closeOptions()
-        precondition(board.page == .shelf && board.options == nil)
+        settings.close()
+        store.presentPreferences = nil
+        precondition(board.page == .shelf && board.frame.height == before + 46)
         store.lyrics.bilingual = false
         precondition(board.frame.height == before + 26 && board.lyric.subviews.last?.isHidden == true)
         store.lyrics.bilingual = true

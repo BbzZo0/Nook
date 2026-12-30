@@ -186,7 +186,7 @@ struct CodexIndex {
             switch sqlite3_step(query) {
             case SQLITE_ROW:
                 let id = value(query, 0)
-                if found[id] != .waiting { found[id] = state }
+                found[id] = max(found[id] ?? state, state)
             case SQLITE_DONE: break
             default: return nil
             }
@@ -213,8 +213,7 @@ final class CodexInbox: NSObject {
     private var opening = false
     private var live = [String: CodexActivity]()
     var activity: CodexActivity? {
-        guard enabled, !live.isEmpty else { return nil }
-        return live.values.contains(.waiting) ? .waiting : .working
+        enabled ? live.values.max() : nil
     }
     func updateActivity(_ update: [String: CodexActivity]) {
         guard enabled, live != update else { return }

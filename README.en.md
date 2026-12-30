@@ -2,11 +2,11 @@
 <p align="center">Control music, move files across displays and check off tasks at the top of your Mac. No notch required.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.16.5/Nook-1.16.5-arm64-adhoc.dmg">↓ Download for macOS (DMG · v1.16.5)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/en/">Interactive demo</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.16.5">Release notes</a>　·　<a href="README.md">简体中文</a>
+  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.17.6/Nook-1.17.6-arm64-adhoc.dmg">↓ Download for macOS (DMG · v1.17.6)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/en/">Interactive demo</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.17.6">Release notes</a>　·　<a href="README.md">简体中文</a>
 </p>
 <p align="center"><sub>Apple silicon · macOS 14 or later · Simplified Chinese app interface</sub></p>
 
-The preview uses an ad hoc signature and has no Apple notarization. macOS may block it. [Verify the DMG](https://github.com/BbzZo0/Nook/releases/download/v1.16.5/Nook-1.16.5-arm64-adhoc.dmg.sha256) · [Build locally](Docs/BUILD.md)
+The preview uses an ad hoc signature and has no Apple notarization. macOS may block it. [Verify the DMG](https://github.com/BbzZo0/Nook/releases/download/v1.17.6/Nook-1.17.6-arm64-adhoc.dmg.sha256) · [Build locally](Docs/BUILD.md)
 
 <p align="center">
   <a href="https://bbzzo0.github.io/Nook/en/#demo"><img src="Docs/Nook-demo.gif" width="100%" alt="Nook expands to show the player, tasks and file shelf, then folds back into the menu bar"></a>
@@ -24,11 +24,11 @@ Nook hides in native full screen and Mission Control. Choose **… → 设置** 
 
 | Task | Where to start |
 | --- | --- |
-| Change tracks | Drag the progress bar below the player. The compact view can show audio levels and headphone battery status. |
+| Change tracks | Drag the progress bar or check headphone battery in the expanded player. The compact view shows artwork and audio levels. |
 | Move files between displays | Drop files onto the shelf. Press Space to preview or right-click for AirDrop, archives, PDF merging and image conversion. |
 | Copy text from a screenshot | Copy an image and open the screenshot tab (截图). Right-click to recognize text or pin the image. Text and links go to clipboard history (剪贴板). |
 | Plan the day | Sync tasks to Today in Reminders. Start a focus timer beside a task. Click the date to manage calendar events or open a meeting link. |
-| Follow a Codex task | The compact indicator tracks work and unread replies. Click the Codex icon and choose a recent thread to open it in the local Codex desktop app. |
+| Follow a Codex task | Crossed orbits indicate work in progress, a bracketed exclamation mark requests approval, a pixel speech bubble requests a reply, and a sunrise marks an unread result. Click the Codex icon and choose a recent thread to open it in the local Codex desktop app. |
 | Check the camera | Choose **… → 镜子** for a round front-camera preview. Scroll or pinch to zoom. Collapsing the panel stops the camera. |
 
 <details>

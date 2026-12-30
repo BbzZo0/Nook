@@ -8,6 +8,8 @@ final class GlassRim {
     private let reflections = CALayer()
     private let glow = CAGradientLayer()
     private var tint: NSColor?
+    private var intensity: CGFloat = 1
+    var timing = 1.0
     private let glint = CAGradientLayer()
     private let fade = CAGradientLayer()
     private let profile = CALayer()
@@ -22,6 +24,7 @@ final class GlassRim {
 
     init() {
         layer.isHidden = true
+        layer.anchorPoint = CGPoint(x: 0.5, y: 0)
         // The full-height colour sits behind the original glass highlights.
         // Only the reflections use the rim mask, so the center stays tinted.
         layer.addSublayer(wash)
@@ -48,13 +51,14 @@ final class GlassRim {
         strokes.forEach(profile.addSublayer)
     }
 
-    func updateTint(_ next: NSColor?, animated: Bool) {
-        guard next != tint || wash.colors == nil else { return }
+    func updateTint(_ next: NSColor?, animated: Bool, strength factor: CGFloat = 1) {
+        guard next != tint || intensity != factor || wash.colors == nil else { return }
+        intensity = factor
         tint = next
         let color = (next ?? .black).usingColorSpace(.sRGB) ?? .black
         // Balance bright greens and yellows against darker blue covers.
         let brightness = 0.213 * color.redComponent + 0.715 * color.greenComponent + 0.072 * color.blueComponent
-        let strength = 1.16 - 0.48 * brightness
+        let strength = (1.16 - 0.48 * brightness) * factor
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         func set(_ gradient: CAGradientLayer, _ stops: [CGFloat]) {
@@ -66,7 +70,7 @@ final class GlassRim {
                 let change = CABasicAnimation(keyPath: "colors")
                 change.fromValue = previous
                 change.toValue = colors
-                change.duration = 0.72
+                change.duration = 0.72 * timing
                 change.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 gradient.add(change, forKey: "song")
             }
@@ -77,9 +81,21 @@ final class GlassRim {
         CATransaction.commit()
     }
 
-    func hide() {
-        layer.isHidden = true
+    func hide(duration: CFTimeInterval = 0) {
+        let start = layer.presentation()?.opacity ?? layer.opacity
+        layer.removeAnimation(forKey: "resize")
         layer.removeAnimation(forKey: "reveal")
+        layer.opacity = 0
+        if duration > 0 && !layer.isHidden && start > 0 {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = start
+            fade.toValue = 0
+            fade.duration = duration * 0.86
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(fade, forKey: "reveal")
+        } else {
+            layer.isHidden = true
+        }
         wash.removeAnimation(forKey: "song")
         glow.removeAnimation(forKey: "song")
     }
@@ -106,16 +122,33 @@ final class GlassRim {
         }
     }
 
-    func show(in bounds: CGRect, below inset: CGFloat, path: CGPath, scale: CGFloat, animated: Bool) {
+    func show(in bounds: CGRect, below inset: CGFloat, path: CGPath, scale: CGFloat,
+              animated: Bool, openingDuration: CFTimeInterval?, resize: (height: CGFloat, motion: CABasicAnimation)?) {
         layout(in: bounds, below: inset, path: path, scale: scale)
-        let wasHidden = layer.isHidden
+        layer.removeAnimation(forKey: "resize")
+        if let resize, bounds.height > 0 {
+            // Follow the same top-anchored mask with one transform instead of
+            // redrawing each glass stroke at every intermediate height.
+            let stretch = CABasicAnimation(keyPath: "transform.scale.y")
+            stretch.fromValue = resize.height / bounds.height
+            stretch.toValue = 1
+            stretch.duration = resize.motion.duration
+            stretch.timingFunction = resize.motion.timingFunction
+            layer.add(stretch, forKey: "resize")
+        }
+        let wasHidden = layer.isHidden || layer.opacity == 0
+        let start = layer.isHidden ? 0 : layer.presentation()?.opacity ?? layer.opacity
         layer.isHidden = false
+        layer.opacity = 1
         if !animated { layer.removeAnimation(forKey: "reveal") }
         if animated && wasHidden {
             let reveal = CAKeyframeAnimation(keyPath: "opacity")
-            reveal.values = [0, 0, 1]
-            reveal.keyTimes = [0, 0.45, 1]
-            reveal.duration = 0.26
+            reveal.values = [start, start, 1]
+            reveal.keyTimes = openingDuration == nil ? [0, 0.45, 1] : [0, 0.08, 1]
+            reveal.duration = openingDuration ?? (0.26 * timing)
+            if openingDuration != nil {
+                reveal.timingFunctions = [.init(name: .linear), IslandPreferences.openingCurve]
+            }
             layer.add(reveal, forKey: "reveal")
         }
     }

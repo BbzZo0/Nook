@@ -16,7 +16,7 @@ cmp "$root/LICENSE" "$resources/Nook-LICENSE.txt"
 cmp "$root/Resources/Island-LICENSE.txt" "$resources/Island-LICENSE.txt"
 cmp "$root/Vendor/MediaRemoteAdapter/LICENSE" "$resources/MediaRemoteAdapter-LICENSE.txt"
 cmp "$root/Vendor/MediaRemoteAdapter/bin/mediaremote-adapter.pl" "$resources/mediaremote-adapter.pl"
-for exe in MacOS/Nook Helpers/NookUnpack Helpers/NookOCR Frameworks/MediaRemoteAdapter.framework/MediaRemoteAdapter; do
+for exe in MacOS/Nook Helpers/NookUnpack Helpers/NookOCR Helpers/NookTransform Frameworks/MediaRemoteAdapter.framework/MediaRemoteAdapter; do
     test -x "$contents/$exe"
     lipo "$contents/$exe" -verify_arch "$(uname -m)"
 done

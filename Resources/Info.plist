@@ -9,8 +9,8 @@
     <key>CFBundleDisplayName</key><string>Nook</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.16.5</string>
-    <key>CFBundleVersion</key><string>48</string>
+    <key>CFBundleShortVersionString</key><string>1.17.6</string>
+    <key>CFBundleVersion</key><string>55</string>
     <key>NookUpdatePublicKey</key><string>GOi+N92Wo8RPVOcxK1jMfyEo28JNht9Fdx94/gMLlSI=</string>
     <key>LSUIElement</key><true/>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -18,7 +18,7 @@
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSCalendarsFullAccessUsageDescription</key><string>显示今日日程，在开始前提醒你，并在你确认后添加或删除日历中的日程。</string>
     <key>NSDownloadsFolderUsageDescription</key><string>在浏览器下载完成后提醒你，方便直接拖出、暂存或隔空投送新文件。</string>
-    <key>NSAppleEventsUsageDescription</key><string>启用 Apple Music 本机歌词后，仅读取“音乐”中当前曲目的名称、歌手、时长和歌词，用于匹配与同步显示。</string>
+    <key>NSAppleEventsUsageDescription</key><string>按需读取“音乐”当前曲目以匹配本机歌词，或在你操作收藏时核对曲目并更改其喜爱状态。</string>
     <key>NSCameraUsageDescription</key><string>仅在你点击镜子时使用内置摄像头显示实时镜像。关闭镜子即停止，不录制或上传。</string>
     <key>NSRemindersFullAccessUsageDescription</key><string>将你在 Nook 创建的待办添加到提醒事项的“今天”，并同步这些待办的修改、完成状态和删除操作。</string>
     <key>NSAudioCaptureUsageDescription</key><string>让右侧音柱跟随当前播放器的声音变化。Nook 只在本机计算频段强度，不保存或上传音频，不使用麦克风。</string>

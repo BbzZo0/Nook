@@ -7,6 +7,7 @@ struct NookTests {
         app.setActivationPolicy(.accessory)
         try testSearch()
         try testOptionsAndLeave()
+        try testPersonalization()
         try testNewFeatures()
         try testNetEaseLyrics()
         try testLyricPlayers()
@@ -16,6 +17,7 @@ struct NookTests {
         testCoverTransitions()
         try testStableTransport()
         try testPerformance()
+        try testIslandMotion()
         try testScenes()
         try testIslandFeatures()
         try testTools()
@@ -84,8 +86,8 @@ struct NookTests {
                               menu: 33, safe: 32, left: 645.5, right: 645.5)
         let offset = Geometry(screen: CGRect(x: -1470, y: -956, width: 1470, height: 956),
                               menu: 33, safe: 32, left: 644, right: 647)
-        precondition(retina.cutout == 179 && retina.compact.width == 292)
-        precondition(retina.rect(false).minX == 589 && retina.rect(true).minX == 539)
+        precondition(retina.cutout == 179 && retina.compact.width == 268)
+        precondition(retina.rect(false).minX == 601 && retina.rect(true).minX == 539)
         precondition(offset.centerX == -736.5)
         for screen in [left, notebook, retina, offset] {
             for open in [false, true] {
@@ -94,7 +96,7 @@ struct NookTests {
                 precondition(rect.minX == floor(rect.minX) && rect.maxX == ceil(rect.maxX))
                 let leftGap = screen.centerX - screen.cutout/2 - rect.minX
                 let rightGap = rect.maxX - (screen.centerX + screen.cutout/2)
-                precondition(leftGap == rightGap && leftGap >= 56)
+                precondition(leftGap == rightGap && leftGap >= 44)
                 let surface = Surface(frame: CGRect(origin: .zero, size: rect.size))
                 surface.apply(screen, open: open, animated: false)
                 surface.layoutSubtreeIfNeeded()
@@ -102,7 +104,8 @@ struct NookTests {
                 let capsule = surface.capsule
                 let art = capsule.cover.frame
                 let mark = capsule.completion.frame
-                precondition(art.width > 0 && art.size == mark.size && art.midY == mark.midY)
+                precondition(art.width == 22 && art.size == mark.size && art.midY == mark.midY)
+                precondition(abs(art.midX - 22) <= 0.5 && capsule.levels.frame == mark)
                 precondition(art.midX + mark.midX == capsule.bounds.width)
                 precondition(art.maxX < capsule.bounds.midX-screen.cutout/2)
                 let path = surface.shape(screen, open: open)

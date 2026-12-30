@@ -82,5 +82,64 @@ extension NookTests {
         bar.mouseUp(with: mouse(9, .leftMouseUp))
         precondition(!bar.isScrubbing && seeks.count == 1 && board.lyric.isHidden)
         print("PASS — cover hit areas, timed bilingual drag preview, player updates, precision, single seek and track changes")
+
+        // Resolve a real process, but intercept the handoff so tests never take focus.
+        guard let player = NSWorkspace.shared.runningApplications.first(where: {
+            $0.activationPolicy == .regular && !$0.isTerminated && $0 != .current &&
+            $0.bundleIdentifier != nil && $0.bundleIdentifier != LyricSong.netEaseBundleID &&
+            $0.bundleIdentifier != "com.apple.Music"
+        }) else { return }
+        var launches = [pid_t]()
+        media.activatePlayer = { app, done in launches.append(app.processIdentifier); done(true) }
+        func play(_ title: String) {
+            media.receive(.init(title: title, artist: "Demo", bundle: player.bundleIdentifier,
+                                pid: player.processIdentifier, playing: true, cover: art))
+        }
+        func click(_ image: ArtworkView, count: Int = 1, outside: Bool = false) {
+            let center = CGPoint(x: image.bounds.midX, y: image.bounds.midY)
+            let p = image.convert(center, to: nil)
+            func event(_ type: NSEvent.EventType) -> NSEvent {
+                var point = p
+                if outside && type == .leftMouseUp { point.x += 60 }
+                return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: island.panel.windowNumber, context: nil, eventNumber: count, clickCount: count, pressure: 1)!
+            }
+            precondition(island.surface.hitTest(image.convert(center, to: island.surface.superview)) === image)
+            image.mouseDown(with: event(.leftMouseDown))
+            image.mouseUp(with: event(.leftMouseUp))
+        }
+        func waitForClick() {
+            RunLoop.main.run(until: .init(timeIntervalSinceNow: NSEvent.doubleClickInterval + 0.08))
+        }
+        play("Click A")
+        island.surface.layoutSubtreeIfNeeded()
+        click(cover)
+        precondition(launches.isEmpty)
+        island.collapse()
+        waitForClick()
+        precondition(!island.expanded && launches == [player.processIdentifier])
+        island.surface.layoutSubtreeIfNeeded()
+        click(small, outside: true)
+        precondition(launches.count == 1)
+        click(small)
+        precondition(!island.expanded && launches.count == 2)
+        island.open(.todos)
+        island.surface.layoutSubtreeIfNeeded()
+        click(cover)
+        click(cover, count: 2)
+        waitForClick()
+        precondition(launches.count == 2)
+        click(cover)
+        play("Click B")
+        waitForClick()
+        precondition(launches.count == 2)
+        click(cover)
+        waitForClick()
+        precondition(launches.count == 3)
+        click(cover)
+        island.tearDown()
+        waitForClick()
+        precondition(launches.count == 3)
+        print("PASS — compact and expanded cover handoff, leave before double-click deadline, drag, favorite, track and teardown races")
     }
 }

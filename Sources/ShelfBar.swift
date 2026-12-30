@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 /// Secondary tabs live inside the tray and leave the compact panel untouched.
 final class ShelfBar: Canvas {
@@ -11,10 +12,6 @@ final class ShelfBar: Canvas {
         }
         required init?(coder: NSCoder) { fatalError() }
         override func draw(_ dirtyRect: NSRect) {
-            if state == .on {
-                NSColor.ink(0xFFFFFF, 0.11).setFill()
-                NSBezierPath(roundedRect: bounds, xRadius: 13, yRadius: 13).fill()
-            }
             super.draw(dirtyRect)
             let word = NSAttributedString(string: caption, attributes: [
                 .font: NSFont.systemFont(ofSize: 12, weight: .medium),
@@ -24,6 +21,7 @@ final class ShelfBar: Canvas {
         }
     }
     let groups = ActionButton("文件工作组", "folder", 14, .quietInk)
+    private let selection = CALayer()
     let files = Choice("文件")
     let shots = Choice("截图")
     let clips = Choice("剪贴板")
@@ -37,6 +35,11 @@ final class ShelfBar: Canvas {
         files.frame = CGRect(x: 2, y: 2, width: 60, height: 26)
         shots.frame = files.frame.offsetBy(dx: 62, dy: 0)
         clips.frame = shots.frame.offsetBy(dx: 62, dy: 0)
+        wantsLayer = true
+        selection.frame = files.frame
+        selection.cornerRadius = files.frame.height / 2
+        selection.backgroundColor = NSColor.ink(0xFFFFFF, 0.11).cgColor
+        layer?.addSublayer(selection)
         shots.toolTip = "智能截图暂存"
         clear.frame = CGRect(x: bounds.width-30, y: 0, width: 30, height: 30)
         groups.frame = clear.frame
@@ -66,7 +69,10 @@ final class ShelfBar: Canvas {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(_ history: ClipboardHistory, files count: Int, page: Page, busy: Bool = false) {
+    func update(_ history: ClipboardHistory, files count: Int, page: Page, busy: Bool = false,
+                timing: Double = 1, animated: Bool = false) {
+        let active = page == .screenshots ? shots : (page == .clipboard ? clips : files)
+        PagePicker.slide(selection, to: active.frame.midX, timing: timing, animated: animated)
         for (button, target) in [(files, Page.shelf), (shots, .screenshots), (clips, .clipboard)] {
             let state: NSControl.StateValue = target == page ? .on : .off
             if button.state != state { button.state = state }

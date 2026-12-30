@@ -2,6 +2,111 @@ import AppKit
 import QuartzCore
 
 extension NookTests {
+    private static func testExpansionAndHeart(root: URL) {
+        let store = Store(file: root.appendingPathComponent("animation.json"))
+        let sample = LyricSheet(Data("[00:00]Example\n[00:00]示例".utf8))!
+        store.lyrics = LyricLibrary(folder: root, defaults: nil) { _ in .ready(sample) }
+        let geometry = Geometry(screen: CGRect(x: -26000, y: -26000, width: 1470, height: 950),
+                                menu: 33, safe: 32, left: 645.5, right: 645.5)
+        let media = Media()
+        let island = Island(geometry: geometry, store: store, media: media, inbox: CodexInbox(home: root))
+        defer { island.tearDown() }
+        let art = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!.makeImage()!
+        func song(_ title: String) {
+            media.receive(.init(title: title, artist: "Sample", bundle: LyricSong.netEaseBundleID,
+                                playing: false, cover: art, time: .init(duration: 60, elapsed: 5)))
+        }
+        song("One")
+        let mask = island.surface.layer!.mask as! CAShapeLayer
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        island.panel.ignoresMouseEvents = true
+        island.togglePin()
+        store.lyrics.allow(.netEase, true)
+        store.lyrics.bilingual = false
+        island.open(.todos)
+        let deadline = Date().addingTimeInterval(2)
+        while island.dashboard?.lyric.hasSheet == false && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(island.dashboard?.lyric.hasSheet == true)
+        island.collapse(animated: false)
+        for speed in [1, 0, 2] {
+            store.appearance.speed = speed
+            island.open(.todos)
+            island.panel.orderFrontRegardless()
+            let board = island.dashboard!
+            precondition(board.lyricHeight == 26 && board.frame.minY == geometry.inset)
+            precondition(island.panel.frame.size == island.geometry.full)
+            precondition(mask.path!.boundingBoxOfPath.maxY == geometry.inset + board.frame.height)
+            if !reduced {
+                let opening = mask.animation(forKey: "shape") as! CABasicAnimation
+                precondition((opening.fromValue as! CGPath).boundingBoxOfPath.maxY == geometry.compact.height)
+                precondition(abs(opening.duration - store.appearance.openingDuration) < 0.0001)
+                let reveal = board.layer!.animation(forKey: "fade") as! CAKeyframeAnimation
+                precondition(reveal.values?.count == 3 && board.layer!.animation(forKey: "unfold") != nil)
+                // Sample after the first commit, while the mask is in flight.
+                RunLoop.main.run(until: Date().addingTimeInterval(0.035))
+                store.lyrics.bilingual = true
+                precondition(board.lyricHeight == 46 && mask.animation(forKey: "shape") != nil)
+                store.lyrics.bilingual = false
+                precondition(board.lyricHeight == 26 && mask.animation(forKey: "shape") != nil)
+                precondition(board.layer!.animation(forKey: "fade")?.duration == reveal.duration)
+            } else {
+                precondition(mask.animation(forKey: "shape") == nil && board.layer!.animation(forKey: "unfold") == nil)
+            }
+            island.collapse(animated: false)
+            island.panel.orderOut(nil)
+            precondition(mask.animationKeys()?.isEmpty != false && board.layer?.animation(forKey: "unfold") == nil)
+        }
+        print("PASS — first and repeated lyric openings, late height changes, three speeds and motion cancellation")
+
+        island.open(.todos)
+        let cover = island.dashboard!.cover
+        let photo = cover.layer!.sublayers!.first!
+        cover.showHeart()
+        let veil = cover.layer!.sublayers!.last!
+        precondition(photo !== veil && veil.opacity == 0 && veil.animation(forKey: "pulse") == nil)
+        let fade = veil.animation(forKey: "fade") as! CAKeyframeAnimation
+        precondition(fade.values as? [Int] == [0,1,1,0])
+        cover.showHeart()
+        precondition(cover.layer!.sublayers!.count == 2 && cover.layer!.sublayers!.last === veil)
+        song("Two")
+        precondition(veil.superlayer == nil && photo.contents != nil)
+        cover.showHeart()
+        island.collapse(animated: false)
+        precondition(cover.layer!.sublayers!.count == 1)
+        print("PASS — transparent final heart frame, repeat, same-artwork track switch and collapse cleanup")
+
+        store.appearance.speed = 1
+        island.open(.shelf)
+        island.panel.orderFrontRegardless()
+        let board = island.dashboard!
+        RunLoop.main.run(until: Date().addingTimeInterval(store.appearance.openingDuration + 0.1))
+        let tall = island.panel.frame
+        board.show(.todos)
+        if !reduced {
+            let shrink = mask.animation(forKey: "shape") as! CABasicAnimation
+            precondition(shrink.duration == store.appearance.pageDuration)
+            precondition(island.panel.frame == tall && island.geometry.full.height < tall.height)
+            precondition((shrink.fromValue as! CGPath).boundingBoxOfPath.maxY == tall.height)
+        }
+        board.show(.shelf)
+        RunLoop.main.run(until: Date().addingTimeInterval(store.appearance.pageDuration + 0.1))
+        precondition(island.panel.frame == tall && island.panel.frame.size == island.geometry.full)
+        island.collapse()
+        if !reduced {
+            let fold = mask.animation(forKey: "shape") as! CABasicAnimation
+            precondition(fold.duration == store.appearance.closingDuration && !board.isHidden)
+            precondition(board.layer?.animation(forKey: "fold") != nil && !board.progress.active)
+            precondition(island.surface.capsule.layer?.animation(forKey: "fade")?.duration == fold.duration)
+            RunLoop.main.run(until: Date().addingTimeInterval(fold.duration + 0.12))
+        }
+        precondition(island.panel.frame == island.geometry.rect(false) && board.isHidden)
+        precondition(mask.animation(forKey: "shape") == nil && board.layer?.animation(forKey: "fold") == nil)
+        print("PASS — top-anchored page reversal, coordinated collapse and compact window cleanup")
+    }
+
     static func testPerformance() throws {
         var lines = MediaLines(limit: 6)
         var received = [String]()
@@ -51,6 +156,7 @@ extension NookTests {
 
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("NookRefresh-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
+        testExpansionAndHeart(root: root)
         let file = root.appendingPathComponent("tasks.json")
         let store = Store(file: file)
         let media = Media()

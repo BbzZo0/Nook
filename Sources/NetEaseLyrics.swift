@@ -67,6 +67,10 @@ enum NetEaseLyrics {
         if response.nolyric == true { return .instrumental }
         guard let line = response.lrc?.lyric,
               let sheet = LyricSheet(Data(line.utf8), translation: response.tlyric?.lyric.map { Data($0.utf8) }) else { return .unavailable }
+        // Some instrumental tracks contain a timed service message instead of nolyric.
+        if sheet.lines.allSatisfy({ $0.text.isEmpty || $0.text == "纯音乐，请欣赏" || $0.text == "纯音乐,请欣赏" }) {
+            return .instrumental
+        }
         return .ready(sheet)
     }
 
