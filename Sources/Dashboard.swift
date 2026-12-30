@@ -170,30 +170,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     }
     private var displayedList: ListState?
     private var tablePage: Page?
-    private var levelBar: LevelBar?
-    private var levelExpiry: DispatchWorkItem?
-    func showLevel(_ level: SystemLevel, animated: Bool) {
-        guard !showingNotice, !progress.isScrubbing, !typing else { return }
-        if levelBar == nil {
-            let bar = LevelBar(frame: .zero)
-            addSubview(bar)
-            levelBar = bar
-        }
-        artist.isHidden = true
-        updateTrack()
-        levelBar?.display(level, animated: animated)
-        levelExpiry?.cancel()
-        let hide = DispatchWorkItem { [weak self] in self?.hideLevel() }
-        levelExpiry = hide
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.15, execute: hide)
-    }
-    func hideLevel() {
-        guard artist.isHidden else { return }
-        levelExpiry?.cancel()
-        levelBar?.isHidden = true
-        artist.isHidden = false
-        updateTrack()
-    }
     private let content = Canvas(frame: .zero)
     private(set) var search: SearchPanel?
     private var returnToDraft = false
@@ -350,7 +326,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit {
-        levelExpiry?.cancel()
         noticeJob?.cancel()
         chatLoad?.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -434,7 +409,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
 
     private func previewPosition(_ text: String?) {
         if let text {
-            hideLevel()
             if showingNotice {
                 noticeJob?.cancel()
                 showingNotice = false
@@ -480,7 +454,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         chargeBadge.isHidden = store.charge == nil
         let x: CGFloat = media.artwork == nil ? margin+3 : cover.frame.maxX+12
         let right = playback.frame.minX-12
-        let single = !artist.isHidden && !showingNotice && !progress.isScrubbing && song.subtitle.isEmpty && chargeBadge.isHidden
+        let single = !showingNotice && !progress.isScrubbing && song.subtitle.isEmpty && chargeBadge.isHidden
         let titleY = single ? (song == Track() ? 28 : 30) : 19
         lyricButton.isHidden = song == Track()
         lyricButton.frame = CGRect(x: right-21, y: CGFloat(titleY)-2, width: 25, height: 25)
@@ -495,7 +469,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         artist.lineBreakMode = download.isHidden ? .byTruncatingTail : .byTruncatingMiddle
         let reserve: CGFloat = !download.isHidden ? 30 : (!join.isHidden ? 40 : 0)
         artist.frame = CGRect(x: x, y: 43, width: end-x-reserve, height: 18)
-        levelBar?.frame = artist.frame
         track.font = song == Track() ? MusicType.idle : MusicType.title
         track.stringValue = song.title
         if !track.revealing { track.toolTip = song.title }
@@ -520,7 +493,6 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     }
 
     func notice(_ text: String, meeting: URL? = nil, files: [URL] = []) {
-        hideLevel()
         download.update(files)
         join.setLink(meeting)
         noticeJob?.cancel()

@@ -19,7 +19,7 @@ Nook has no account service, analytics SDK or cloud backend. Data stays on the M
 | QQ 音乐、酷狗音乐 | 各自默认关闭。展开且缺少本地 LRC 时，QQ 音乐向 `c.y.qq.com` 和 `u.y.qq.com`、酷狗音乐向 `lyrics.kugou.com` 发送当前曲名和歌手进行搜索，并用对应服务返回的标识请求文字歌词。时长只在本机核对。 | 在「歌词来源」分别开关。 |
 | Apple Music | 默认关闭。经系统自动化授权后，在缺少已导入 LRC 时读取本机“音乐”中当前曲目的曲名、歌手、时长和歌词。 | 在「歌词来源」关闭，也可撤销系统自动化授权。 |
 | LRCLIB | Apple Music 本机缺词补充、Spotify、浏览器各自默认关闭。启用后，仅在展开且缺少本地同步歌词时将对应播放器的曲名和歌手发送至 `lrclib.net`，用匹配编号取词。浏览器媒体标题和作者可能来自视频或隐私窗口。 | 每个来源单独授权。所有在线取词请求均包含常规网络信息，不附带账号或 Cookie。只在内存保留当前一份歌词。 |
-| 系统动画 | 只读音量、静音和支持的屏幕亮度通知。不会拦截按键或修改系统设置。 | 在菜单栏关闭「音量与亮度动画」。 |
+| 系统音量与屏幕亮度 | 从 1.16.5 起，Nook 不再监听系统音量、静音或屏幕亮度变化。 | 使用 1.16.4 时，可在菜单栏关闭「音量与亮度动画」。 |
 | 版本更新 | 默认每天向 GitHub 请求一次公开发布记录。GitHub 会收到 IP 地址和常规请求信息。下载更新时请求对应版本和架构的 ZIP 与签名。启用空闲安装后会查询最近输入距今的秒数，不读取输入内容。 | 菜单栏可关闭自动检查。空闲自动安装默认关闭。 |
 | 镜子 | 点击后才请求相机。仅预览，不保存画面，不需要麦克风。 | 关闭镜子或收起面板即可停止。 |
 
@@ -38,7 +38,7 @@ Nook has no account service, analytics SDK or cloud backend. Data stays on the M
 - **Saved groups and lyrics.** Named groups store paths in `~/Library/Application Support/Nook/groups.json`. Imported LRC files are copied to `Lyrics/` alongside it. Delete groups via the folder menu or the current song's local copy via the lyrics menu.
 - **NetEase lyrics.** Off by default. When enabled, Nook matches the current title, artists and duration against the desktop player's local track and playback tables. If there is no local LRC, Nook requests text from `music.163.com` with the numeric song ID and standard connection details, without account data or cookies. Results stay in memory. Disable the option in the lyrics submenu.
 - **Other lyric sources** are separately opt-in. QQ Music and KuGou send title and artist only to their own services, then request text using the returned identifiers. Apple Music uses macOS Automation to read the current track's title, artist, duration and lyrics locally. Apple Music fallback, Spotify and browsers have separate switches for sending title and artist to LRCLIB. Browser metadata can include video titles and private windows. Online lookups require an expanded panel with no matching local LRC. They send standard connection details without account data or cookies. Duration checks are local. Preferences retain up to 64 timing offsets keyed by hashes of title and artist.
-- **System indicators.** Read-only volume, mute and supported brightness events can be disabled from the menu bar.
+- **System indicators.** Starting with 1.16.5, Nook no longer monitors system volume, mute or display brightness changes. In 1.16.4, you can turn off these notifications in the menu bar.
 - **Updates.** Daily checks request the public GitHub release feed by default. GitHub receives standard connection information including your IP address. Downloads request a versioned ZIP and signature for your architecture. Optional idle installation checks elapsed time since input without collecting input contents. Both switches are in the menu bar.
 - **Camera and OCR.** The mirror starts on demand and stops when closed or collapsed. It does not record video or use the microphone. Vision processes text on-device.
 - **External actions.** Dragging or sharing images can create temporary files. Cleanup is scheduled after transfer. An abnormal exit may leave files behind. Other apps can keep copies. AirDrop, Universal Clipboard, calendar providers and meeting links involve system services or other apps.

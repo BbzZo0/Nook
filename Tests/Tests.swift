@@ -269,7 +269,6 @@ struct NookTests {
                 autoreleasepool {
                     a.open(.todos)
                     if i % 5 == 0 {
-                        a.dashboard?.showLevel(SystemLevel(.volume, Float(i % 101) / 100)!, animated: true)
                         store.charge = HeadsetCharge(name: "Test", level: i % 101)
                         media.receive(MediaSnapshot(title: "Test · An extended track title for hover preview", playing: true, cover: art))
                         a.dashboard?.track.reveal(reduceMotion: false)

@@ -10,8 +10,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var shortcutEnabled = !UserDefaults.standard.bool(forKey: "disableSearchShortcut")
     private var shortcutUnavailable = false
     private lazy var searchShortcut = SearchShortcut { [weak self] in self?.toggleSearch() }
-    private let levels = SystemLevels()
-    private var showsLevels: Bool { !UserDefaults.standard.bool(forKey: "disableSystemLevels") }
     private var headphones: Headphones?
     private var persistentCharge: Bool { !UserDefaults.standard.bool(forKey: "disableCharge") }
     private var headphoneAlerts: Bool { !UserDefaults.standard.bool(forKey: "disableHeadphones") }
@@ -67,13 +65,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 island.surface.capsule.levels.show(value)
             }
         }
-        levels.onChange = { [weak self] level, display in
-            guard let self, self.visible, !self.asleep, self.showsLevels else { return }
-            if let display { self.islands[display]?.present(.level(level)); return }
-            let targets = self.islands.values.filter { $0.panel.onDesktop }
-            let island = targets.first { $0.geometry.screen.contains(NSEvent.mouseLocation) } ?? targets.first
-            island?.present(.level(level))
-        }
         configureAlerts()
         syncScreens()
         store.agenda.refresh(pull: true)
@@ -93,7 +84,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func sleeping() {
         asleep = true
         searchShortcut.stop()
-        levels.stop()
         islands.values.forEach { $0.dashboard?.lyric.stop() }
         stopDownloads()
         configureHeadphones()
@@ -140,8 +130,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             stopDownloads()
         }
-        if visible && active && !asleep && showsLevels { levels.start(Set(islands.keys)) }
-        else { levels.stop() }
         if visible && active && !asleep {
             if headphones == nil && (persistentCharge || headphoneAlerts) { configureHeadphones() }
             media.start()
@@ -272,8 +260,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         add("下载完成提醒", #selector(toggleDownloads))
         menu.items.last?.state = downloadNotices ? .on : .off
-        add("音量与亮度动画", #selector(toggleLevels))
-        menu.items.last?.state = showsLevels ? .on : .off
         add(shortcutUnavailable ? "搜索快捷键 ⇧⌘空格（不可用）" : "搜索快捷键 ⇧⌘空格", #selector(toggleShortcut))
         menu.items.last?.state = shortcutEnabled ? .on : .off
         add("智能防误触", #selector(toggleHover))
@@ -342,11 +328,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if downloadNotices { spaceChanged() } else { stopDownloads() }
         makeMenu()
     }
-    @objc private func toggleLevels() {
-        UserDefaults.standard.set(showsLevels, forKey: "disableSystemLevels")
-        spaceChanged()
-        makeMenu()
-    }
     @objc private func toggleHover() {
         store.smartHover.toggle()
         makeMenu()
@@ -397,7 +378,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         searchShortcut.stop()
         updater.stop()
-        levels.stop()
         stopDownloads()
         store.windows.closeAll()
         store.clipboard.suspend()

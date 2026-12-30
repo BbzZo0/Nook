@@ -9,8 +9,8 @@
     <key>CFBundleDisplayName</key><string>Nook</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.16.4</string>
-    <key>CFBundleVersion</key><string>47</string>
+    <key>CFBundleShortVersionString</key><string>1.16.5</string>
+    <key>CFBundleVersion</key><string>48</string>
     <key>NookUpdatePublicKey</key><string>GOi+N92Wo8RPVOcxK1jMfyEo28JNht9Fdx94/gMLlSI=</string>
     <key>LSUIElement</key><true/>
     <key>LSMinimumSystemVersion</key><string>14.0</string>

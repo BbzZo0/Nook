@@ -35,11 +35,6 @@ final class Surface: Canvas {
     private var transitionStart: CGPath?
     private var rim: GlassRim?
     private var banner: NoticeView?
-    func adjustLevel(_ level: SystemLevel, animated: Bool) -> Bool {
-        guard banner?.showingLevel == true else { return false }
-        banner?.adjust(level, animated: animated)
-        return true
-    }
     var download: DownloadHandle? { banner?.download }
     var hasDownload: Bool { download?.isHidden == false }
     var hasMeeting: Bool { banner?.join.link != nil }
@@ -558,7 +553,6 @@ final class Island: NSObject {
             }
             suggestedPage = nil
             previousDropPage = nil
-            dashboard.hideLevel()
             dashboard.track.stopReveal()
             dashboard.clearChats()
             if dashboard.page.isHistory || dashboard.page == .options || dashboard.page == .mirror || dashboard.page == .agenda || dashboard.page == .devices { dashboard.show(page) }
@@ -634,15 +628,6 @@ final class Island: NSObject {
     func present(_ notice: IslandNotice) {
         guard !closed, panel.onDesktop else { return }
         if draggingOut && (surface.hasDownload || dashboard?.download.isHidden == false) { return }
-        var adjusting = false
-        var isLevel = false
-        if case .level(let level) = notice {
-            guard !dropping, !draggingOut, !menuActive, !surface.hasDownload else { return }
-            if expanded { dashboard?.showLevel(level, animated: motion); return }
-            adjusting = surface.adjustLevel(level, animated: motion)
-            guard adjusting || dismissNotice == nil else { return }
-            isLevel = true
-        }
         if case .screenshot = notice {
             guard !expanded, !surface.hasDownload, dismissNotice == nil || previewingScreenshot else { return }
             previewingScreenshot = true
@@ -658,10 +643,8 @@ final class Island: NSObject {
         if case .agenda = notice { previewingAgenda = true } else { previewingAgenda = false }
         shrink?.cancel()
         dismissNotice?.cancel()
-        if !adjusting {
-            panel.setFrame(geometry.noticeRect, display: false)
-            surface.apply(geometry, open: false, animated: motion, notice: notice)
-        }
+        panel.setFrame(geometry.noticeRect, display: false)
+        surface.apply(geometry, open: false, animated: motion, notice: notice)
         if !files.isEmpty {
             pendingHover?.cancel()
             dismissNotice = nil
@@ -675,7 +658,7 @@ final class Island: NSObject {
             self.compact(animated: self.motion && self.panel.onDesktop)
         }
         dismissNotice = dismiss
-        let duration: TimeInterval = isLevel ? 1.15 : notice.meeting != nil ? 10 : (previewingScreenshot ? 2 : 3)
+        let duration: TimeInterval = notice.meeting != nil ? 10 : (previewingScreenshot ? 2 : 3)
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: dismiss)
     }
 

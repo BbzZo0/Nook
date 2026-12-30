@@ -2,7 +2,6 @@ import AppKit
 
 enum IslandNotice {
     case headphones(String, Int?)
-    case level(SystemLevel)
     case disconnected
     case download([URL])
     case shareIssue(String)
@@ -24,7 +23,6 @@ enum IslandNotice {
     var title: String {
         switch self {
         case .headphones(let name, _): return name
-        case .level(let level): return level.title
         case .disconnected: return "未连接蓝牙耳机"
         case .shareIssue(let message): return message
         case .download(let files): return files.count == 1 ? files[0].lastPathComponent : "\(files.count) 个文件已下载"
@@ -37,7 +35,6 @@ enum IslandNotice {
     var detail: String {
         switch self {
         case .headphones: return "已连接"
-        case .level(let level): return "\(level.percent)%"
         case .disconnected: return "请检查音频输出"
         case .download(let files): return files.count == 1 ? "下载完成  ·  拖出使用或点击暂存" : "拖出全部文件或点击暂存"
         case .shareIssue: return "请检查文件或设备"
@@ -65,8 +62,6 @@ final class NoticeView: Canvas {
     private let title = label("", 13, .mainInk, .medium)
     private let subtitle = label("", 11, .quietInk)
     private let value = label("", 12, .mainInk, .medium)
-    private let bar = LevelBar(frame: .zero)
-    var showingLevel: Bool { !isHidden && !bar.isHidden }
     private var glyph: NSImage?
     private var charge: Int?
 
@@ -75,7 +70,7 @@ final class NoticeView: Canvas {
         wantsLayer = true
         value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         value.alignment = .right
-        [title, subtitle, value, join, download, bar].forEach(addSubview)
+        [title, subtitle, value, join, download].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -85,17 +80,8 @@ final class NoticeView: Canvas {
         return join.isHidden ? nil : join.hitTest(local)
     }
 
-    func adjust(_ level: SystemLevel, animated: Bool) {
-        bar.display(level, animated: animated)
-        setAccessibilityLabel(bar.accessibilityLabel())
-    }
     func display(_ message: IslandNotice, animated: Bool) {
-        bar.isHidden = true
         switch message {
-        case .level(let level):
-            glyph = nil
-            bar.frame = bounds.insetBy(dx: 20, dy: 0)
-            bar.display(level, animated: animated)
         case .focusFinished, .breakFinished: glyph = symbol("timer", 18, .mainInk)
         case .headphones, .disconnected: glyph = symbol("headphones", 18, .mainInk)
         case .shareIssue: glyph = symbol("exclamationmark.circle", 18, .mainInk)
@@ -111,8 +97,6 @@ final class NoticeView: Canvas {
         }
         download.update(message.downloads)
         title.lineBreakMode = download.isHidden ? .byTruncatingTail : .byTruncatingMiddle
-        title.isHidden = !bar.isHidden
-        subtitle.isHidden = !bar.isHidden
         title.stringValue = message.title
         subtitle.stringValue = message.detail
         charge = message.charge
@@ -137,7 +121,6 @@ final class NoticeView: Canvas {
         subtitle.stringValue = ""
         setAccessibilityLabel(nil)
         glyph = nil
-        bar.isHidden = true
         isHidden = true
     }
     override func layout() {
@@ -150,7 +133,6 @@ final class NoticeView: Canvas {
         value.frame = CGRect(x: bounds.width-94, y: 19, width: 44, height: 18)
     }
     override func draw(_ dirtyRect: NSRect) {
-        guard bar.isHidden else { return }
         let circle = NSBezierPath(ovalIn: CGRect(x: 15, y: 10, width: 36, height: 36))
         NSGradient(colors: [.ink(0xFFFFFF, 0.15), .ink(0xFFFFFF, 0.05)])?.draw(in: circle, angle: 90)
         NSColor.ink(0xFFFFFF, 0.12).setStroke()

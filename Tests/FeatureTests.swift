@@ -108,21 +108,19 @@ extension NookTests {
         precondition(fm.fileExists(atPath: file.path) && !fm.fileExists(atPath: store.lyrics.file(song).path))
         print("PASS — LRC import, multiple timestamps, offsets, bilingual lines, pause, seek, song switch and removal")
 
-        precondition(SystemLevel(.volume, .nan) == nil && SystemLevel(.brightness, -1) == nil)
-        let mute = SystemLevel(.volume, 0.7, muted: true)!
-        let sun = SystemLevel(.brightness, 0.52)!
-        precondition(mute.percent == 0 && mute.icon == "speaker.slash.fill" && sun.percent == 52)
         let view = NoticeView(frame: CGRect(x: 0, y: 0, width: 310, height: 56))
-        view.display(.level(sun), animated: true)
-        precondition(view.showingLevel && view.download.isHidden && view.join.isHidden)
-        for i in 0..<300 { view.adjust(SystemLevel(.volume, Float(i%101)/100)!, animated: true) }
+        let headset = IslandNotice.headphones("Buds", 60)
+        view.display(headset, animated: true)
+        precondition(view.accessibilityLabel() == headset.summary && view.download.isHidden && view.join.isHidden)
         view.display(.download([file]), animated: false)
-        precondition(!view.showingLevel && !view.download.isHidden)
+        precondition(view.download.urls == [file] && !view.download.isHidden && view.join.isHidden)
+        precondition(view.accessibilityLabel() == IslandNotice.download([file]).summary)
+        let meeting = URL(string: "https://example.com/meeting")!
+        view.display(.agenda("会议", "10:00", meeting), animated: false)
+        precondition(view.download.isHidden && view.download.urls.isEmpty && view.join.link == meeting)
         view.dismiss()
-        board.showLevel(mute, animated: true)
-        board.hideLevel()
-        precondition(!board.subviews.contains { $0 is LevelBar && !$0.isHidden })
-        print("PASS — system indicators, invalid readings, rapid changes, mute and download handoff")
+        precondition(view.isHidden && view.join.link == nil && view.accessibilityLabel() == nil)
+        print("PASS — headphone, download and meeting notices replace each other and release their actions")
 
         let raw = ["1.9.0", "1.11.0", "9.9.9-beta", "2.0", "01.0.0"].map {
             "<entry><link href=\"\(Release.root)/tag/v\($0)\"/></entry>"
