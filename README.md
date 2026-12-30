@@ -2,11 +2,11 @@
 <p align="center">把音乐、暂存文件和今日待办收进屏幕顶边。没有刘海的显示器也能用。</p>
 
 <p align="center">
-  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.16.2/Nook-1.16.2-arm64-adhoc.dmg">↓ 下载 macOS 预览版 (DMG · v1.16.2)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/">官网与交互演示</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.16.2">版本说明</a>　·　<a href="README.en.md">English</a>
+  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.16.4/Nook-1.16.4-arm64-adhoc.dmg">↓ 下载 macOS 预览版 (DMG · v1.16.4)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/">官网与交互演示</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.16.4">版本说明</a>　·　<a href="README.en.md">English</a>
 </p>
 <p align="center"><sub>Apple 芯片 · macOS 14 或更高版本 · 简体中文界面</sub></p>
 
-预览版采用临时签名，未经 Apple 公证，macOS 可能阻止打开。[SHA-256 校验文件](https://github.com/BbzZo0/Nook/releases/download/v1.16.2/Nook-1.16.2-arm64-adhoc.dmg.sha256) · [本机构建](Docs/BUILD.md)
+预览版采用临时签名，未经 Apple 公证，macOS 可能阻止打开。[SHA-256 校验文件](https://github.com/BbzZo0/Nook/releases/download/v1.16.4/Nook-1.16.4-arm64-adhoc.dmg.sha256) · [本机构建](Docs/BUILD.md)
 
 <p align="center">
   <a href="https://bbzzo0.github.io/Nook/#demo"><img src="Docs/Nook-demo.gif" width="100%" alt="Nook 展开，显示播放进度、今日待办和文件暂存，随后收回屏幕顶部"></a>
@@ -15,10 +15,10 @@
 ## 第一次使用
 
 1. 将 DMG 和校验文件放到同一目录，按[安装指南](Docs/BUILD.md)核对 SHA-256。升级前先保存需要的暂存内容并退出旧版。
-2. 打开 DMG，把 Nook 拖进「应用程序」并启动。将鼠标移到屏幕顶部中央。要保持展开，1.16.2 可直接点击图钉，1.16.3 起选择「… → 固定展开」。
+2. 打开 DMG，把 Nook 拖进「应用程序」并启动。将鼠标移到屏幕顶部中央。选择「… → 固定展开」可保持面板打开，点击图钉可恢复自动收起。
 3. 从访达拖一个文件到屏幕顶边。换个桌面或显示器，再把它拖进目标应用。原文件保留在原处。
 
-进入原生全屏或调度中心时，面板会隐藏。点菜单栏的胶囊图标可调整设置或退出。[完整使用手册](Docs/Guide.zh-CN.md)
+进入原生全屏或调度中心时，面板会隐藏。点「… → 设置」可调整音乐、歌词、暂存和同步选项。点菜单栏的胶囊图标可退出。[完整使用手册](Docs/Guide.zh-CN.md)
 
 ## 试一试
 
@@ -29,7 +29,7 @@
 | 从截图里提取文字 | 用常用工具复制图片，打开「托盘 → 截图」。右键可识别文字或贴屏。文字和链接另存于「剪贴板」。 |
 | 安排今天 | 添加待办并同步到提醒事项「今天」，从待办旁启动专注计时。点日期可查看、新建或删除日程，打开会议链接。 |
 | 查看 Codex 进度 | 收起时看状态环和完成对勾。展开后点 Codex 图标，选择会话跳转。此功能需要本机 Codex 桌面客户端。 |
-| 会前整理 | 选择「… → 镜子」打开圆形前置相机预览（1.16.2 直接点镜子图标）。滚动或捏合可放大，收起面板即停止预览。 |
+| 会前整理 | 选择「… → 镜子」打开圆形前置相机预览。滚动或捏合可放大，收起面板即停止预览。 |
 
 <details>
 <summary>查看日程、截图和专注计时示例</summary>

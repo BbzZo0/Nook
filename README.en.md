@@ -2,11 +2,11 @@
 <p align="center">Control music, move files across displays and check off tasks at the top of your Mac. No notch required.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.16.2/Nook-1.16.2-arm64-adhoc.dmg">↓ Download for macOS (DMG · v1.16.2)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/en/">Interactive demo</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.16.2">Release notes</a>　·　<a href="README.md">简体中文</a>
+  <strong><a href="https://github.com/BbzZo0/Nook/releases/download/v1.16.4/Nook-1.16.4-arm64-adhoc.dmg">↓ Download for macOS (DMG · v1.16.4)</a></strong>　·　<a href="https://bbzzo0.github.io/Nook/en/">Interactive demo</a>　·　<a href="https://github.com/BbzZo0/Nook/releases/tag/v1.16.4">Release notes</a>　·　<a href="README.md">简体中文</a>
 </p>
 <p align="center"><sub>Apple silicon · macOS 14 or later · Simplified Chinese app interface</sub></p>
 
-The preview uses an ad hoc signature and has no Apple notarization. macOS may block it. [Verify the DMG](https://github.com/BbzZo0/Nook/releases/download/v1.16.2/Nook-1.16.2-arm64-adhoc.dmg.sha256) · [Build locally](Docs/BUILD.md)
+The preview uses an ad hoc signature and has no Apple notarization. macOS may block it. [Verify the DMG](https://github.com/BbzZo0/Nook/releases/download/v1.16.4/Nook-1.16.4-arm64-adhoc.dmg.sha256) · [Build locally](Docs/BUILD.md)
 
 <p align="center">
   <a href="https://bbzzo0.github.io/Nook/en/#demo"><img src="Docs/Nook-demo.gif" width="100%" alt="Nook expands to show the player, tasks and file shelf, then folds back into the menu bar"></a>
@@ -15,10 +15,10 @@ The preview uses an ad hoc signature and has no Apple notarization. macOS may bl
 ## Your first file handoff
 
 1. Save the DMG and checksum to the same folder and [verify the download](Docs/BUILD.md). Save temporary shelf items before quitting an older copy.
-2. Open the DMG, drag Nook into Applications and launch it. Hover at the top center of a display. To keep the panel open, click the pin in 1.16.2 or choose **… → 固定展开** in 1.16.3 and later.
+2. Open the DMG, drag Nook into Applications and launch it. Hover at the top center of a display. Choose **… → 固定展开** to keep the panel open. Click the pin to restore automatic collapse.
 3. Drag a file from Finder to the top edge. Switch desktops or displays, then drag the file into another app. The original stays where it was.
 
-Nook hides in native full screen and Mission Control. Use the capsule in the menu bar for settings or to quit. [User guide in Chinese](Docs/Guide.zh-CN.md)
+Nook hides in native full screen and Mission Control. Choose **… → 设置** for music, lyrics, shelf and sync settings. Use the capsule in the menu bar to quit. [User guide in Chinese](Docs/Guide.zh-CN.md)
 
 ## Things to try
 
@@ -29,7 +29,7 @@ Nook hides in native full screen and Mission Control. Use the capsule in the men
 | Copy text from a screenshot | Copy an image and open the screenshot tab (截图). Right-click to recognize text or pin the image. Text and links go to clipboard history (剪贴板). |
 | Plan the day | Sync tasks to Today in Reminders. Start a focus timer beside a task. Click the date to manage calendar events or open a meeting link. |
 | Follow a Codex task | The compact indicator tracks work and unread replies. Click the Codex icon and choose a recent thread to open it in the local Codex desktop app. |
-| Check the camera | Choose **… → 镜子** (the mirror icon in 1.16.2) for a round front-camera preview. Scroll or pinch to zoom. Collapsing the panel stops the camera. |
+| Check the camera | Choose **… → 镜子** for a round front-camera preview. Scroll or pinch to zoom. Collapsing the panel stops the camera. |
 
 <details>
 <summary>See sample screens</summary>
