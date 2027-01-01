@@ -3,7 +3,7 @@ import AppKit
 enum PreferencePage: Int, CaseIterable {
     case look, toolbar, notifications, music, lyrics, shelf, sync
     var title: String {
-        ["外观与动画", "工具栏", "通知优先级", "音乐", "歌词", "暂存", "同步"][rawValue]
+        ["外观与动画", "工具栏", "通知与动画", "音乐", "歌词", "暂存", "同步"][rawValue]
     }
     var symbol: String {
         ["circle.lefthalf.filled", "slider.horizontal.3", "bell", "music.note", "quote.bubble", "tray", "arrow.triangle.2.circlepath"][rawValue]
@@ -57,6 +57,7 @@ private final class PreferenceButton: NSButton {
 private final class IslandSample: Canvas {
     private let backdrop = CAGradientLayer()
     private let plate = CAGradientLayer()
+    private let light = CAGradientLayer()
     private let cover = CAGradientLayer()
     private let bars = (0..<5).map { _ in CALayer() }
     private let title = CALayer()
@@ -92,6 +93,10 @@ private final class IslandSample: Canvas {
         plate.cornerCurve = .continuous
         plate.masksToBounds = true
         backdrop.addSublayer(plate)
+        light.type = .radial
+        light.startPoint = CGPoint(x: 0.12, y: 0.30)
+        light.endPoint = CGPoint(x: 1, y: 1.55)
+        plate.addSublayer(light)
         cover.cornerRadius = 5
         cover.startPoint = .init(x: 0, y: 1)
         cover.endPoint = .init(x: 0.9, y: 0)
@@ -115,6 +120,8 @@ private final class IslandSample: Canvas {
     override func mouseDown(with event: NSEvent) { refresh(style, tint: color, open: !expanded) }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 
+    func stopAmbient() { AmbientMotion.update(light, running: false, settle: false) }
+
     func refresh(_ value: IslandPreferences, tint: NSColor?, open: Bool, animated: Bool = true) {
         style = value
         expanded = open
@@ -131,7 +138,11 @@ private final class IslandSample: Canvas {
         // Clip the upper corners above the display edge, just like the real island.
         plate.bounds = CGRect(x: 0, y: -40, width: w, height: h+40)
         plate.cornerRadius = (open ? style.radius : style.smallRadius) * 0.69
-        plate.colors = [0.29,0.12].map { NSColor.black.blended(withFraction: $0 * strength, of: color)?.cgColor ?? NSColor.black.cgColor }
+        light.frame = CGRect(x: 0, y: 0, width: w, height: h)
+        light.colors = [color.withAlphaComponent(0.11 * strength).cgColor, color.withAlphaComponent(0).cgColor]
+        AmbientMotion.update(light, running: open && style.breathes &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, settle: false)
+        plate.colors = [0.22,0.12].map { NSColor.black.blended(withFraction: $0 * strength, of: color)?.cgColor ?? NSColor.black.cgColor }
         cover.colors = [color, .ink(0x4B5C80), .ink(0xE5B699)].map(\.cgColor)
         cover.cornerRadius = open ? 5 : 3.3
         cover.frame = open ? CGRect(x: 14, y: 11, width: 32, height: 32) :
@@ -211,6 +222,9 @@ final class PreferencesPanel: NSPanel, NSWindowDelegate {
     var onClose: (() -> Void)?
     private let body = Canvas(frame: .init(x: 0,y: 0,width: 646,height: 507))
     private let preview = IslandSample(frame: .init(x: 188,y: 76,width: 434,height: 102))
+    private let noticeTabs = OptionsPanel.Picker(labels: ["优先级", "动画"], trackingMode: .selectOne, target: nil, action: nil)
+    private var noticeSample: NoticeSample?
+    private var editingEffects: Bool { page == .notifications && noticeTabs.selectedSegment == 1 }
     private let heading = label("", 19, .mainInk, .semibold)
     private var navigation = [PreferenceButton]()
     private let rows = Canvas(frame: .init(x: 188,y: 194,width: 434,height: 235))
@@ -274,7 +288,13 @@ final class PreferencesPanel: NSPanel, NSWindowDelegate {
         done.bezelStyle = .rounded
         done.frame = CGRect(x: 541,y: 462,width: 86,height: 32)
         done.keyEquivalent = "\r"
-        for v in [heading,preview,rows,tip,reset,done] { body.addSubview(v) }
+        noticeTabs.target = self
+        noticeTabs.action = #selector(toggleNoticeTab)
+        noticeTabs.selectedSegment = 0
+        noticeTabs.segmentDistribution = .fillEqually
+        noticeTabs.setAccessibilityLabel("通知设置")
+        noticeTabs.frame = CGRect(x: 446, y: 35, width: 175, height: 28)
+        for v in [heading,preview,rows,tip,reset,done,noticeTabs] { body.addSubview(v) }
         select(.look)
     }
     func present(_ section: PreferencePage) {
@@ -283,7 +303,12 @@ final class PreferencesPanel: NSPanel, NSWindowDelegate {
         NSApp.activate()
         makeKeyAndOrderFront(nil)
     }
-    func windowWillClose(_ notification: Notification) { onClose?() }
+    func windowWillClose(_ notification: Notification) {
+        noticeSample?.stop()
+        preview.stopAmbient()
+        onClose?()
+    }
+    @objc private func toggleNoticeTab() { select(.notifications) }
     override func cancelOperation(_ sender: Any?) {
         if let options, options.showingSources { options.back() }
         else { close() }
@@ -296,8 +321,12 @@ final class PreferencesPanel: NSPanel, NSWindowDelegate {
         case .look:
             p.compact = original.compact; p.expanded = original.expanded; p.tint = original.tint
             p.corners = original.corners; p.speed = original.speed
+            p.ambientMotion = original.ambientMotion
+            p.menuClearance = original.menuClearance
         case .toolbar: p.hidden = []; p.order = original.order
-        case .notifications: p.priorities = [:]
+        case .notifications:
+            if editingEffects { p.noticeEffects = nil }
+            else { p.priorities = [:] }
         default: return
         }
         store.appearance = p
@@ -311,14 +340,21 @@ final class PreferencesPanel: NSPanel, NSWindowDelegate {
         options?.removeFromSuperview()
         options = nil
         rows.subviews.forEach { $0.removeFromSuperview() }
-        preview.isHidden = !new.showsPreview
+        noticeTabs.isHidden = new != .notifications
+        preview.isHidden = !new.showsPreview || editingEffects
+        if preview.isHidden { preview.stopAmbient() }
+        if !editingEffects {
+            noticeSample?.stop()
+            noticeSample?.removeFromSuperview()
+            noticeSample = nil
+        }
         rows.isHidden = !new.showsPreview
         reset.isHidden = !new.showsPreview
         let p = store.appearance
-        if new.showsPreview {
+        if !preview.isHidden {
             preview.refresh(p, tint: media.tint, open: true, animated: isVisible)
         }
-        rows.frame.size.height = new == .toolbar ? 168 : 235
+        rows.frame.size.height = new == .toolbar ? 168 : editingEffects ? 238 : 234
         tip.frame.origin.y = rows.frame.maxY + 10
         switch new {
         case .look:
@@ -326,16 +362,32 @@ final class PreferencesPanel: NSPanel, NSWindowDelegate {
                          ("展开宽度","arrow.left.and.right",["392","424","456"],p.expanded),
                          ("下方圆角","rectangle.roundedbottom",["轻微","标准","圆润"],p.corners),
                          ("封面取色","paintpalette",["关闭","淡雅","标准","浓郁"],p.tint),
-                         ("动画速度","wind",["轻快","标准","舒缓"],p.speed)]
+                         ("动画速度","wind",["轻快","标准","舒缓"],p.speed),
+                         ("环境色呼吸","water.waves",["关闭","播放时"],p.ambientMotion == false ? 0 : 1),
+                         ("菜单栏避让","arrow.left.and.right.square",["关闭","双侧避让"],p.avoidsMenuBar ? 1 : 0)]
             for (i, spec) in specs.enumerated() {
                 addPicker(i, title:spec.0, icon:spec.1, choices:spec.2, selected:spec.3)
             }
-            tip.stringValue = "点按上方预览切换形态。展开宽度在下次展开时生效，收起保持纯黑。"
+            tip.stringValue = "点按预览切换形态。刘海屏上移到中间展开，按住 ⌥ 移入可点按小封面。"
+        case .notifications where editingEffects:
+            if noticeSample == nil {
+                let sample = NoticeSample(frame: preview.frame)
+                body.addSubview(sample)
+                noticeSample = sample
+            }
+            if let sample = noticeSample { sample.show(sample.event, style: p) }
+            for (i, event) in NoticeEvent.all.enumerated() {
+                addPicker(i, title: event.title, icon: event.symbol, choices: ["静止","淡入",event.signature],
+                          selected: p.effect(for: event).rawValue)
+            }
+            tip.stringValue = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ?
+                "系统已开启「减弱动态效果」。选择会保存，预览和提醒保持静止。" :
+                "点按左侧名称预览，点按上方重播。「静止」仍会显示通知。"
         case .notifications:
             for (i,category) in NoticeKind.allCases.enumerated() {
                 addPicker(i, title: category.title, icon: category.symbol, choices: ["静默","普通","优先"], selected:p.priority(category))
             }
-            tip.stringValue = "只调整已启用的提醒。优先提醒显示时，普通提醒不会打断它。"
+            tip.stringValue = "系统异常包含 CPU、内存和磁盘。设为静默会停止系统检测。"
         case .toolbar:
             for (i,item) in p.order.enumerated() { addToolbarRow(i,item) }
             tip.stringValue = "拖动左侧手柄排序。隐藏的标签仍可从「…」打开，至少保留一项。"
@@ -348,7 +400,7 @@ final class PreferencesPanel: NSPanel, NSWindowDelegate {
             switch new {
             case .music: tip.stringValue = "展开后双击封面添加喜欢，右键管理播放器和本机收藏。"
             case .lyrics: tip.stringValue = "仅在展开时匹配歌词。可为不同播放器单独设置歌词来源。"
-            case .shelf: tip.stringValue = "清空暂存只会移除列表中的记录，原文件会保留。"
+            case .shelf: tip.stringValue = "自动暂存保留最近 12 项。右键可转为手动暂存，移除时保留原文件。"
             default: tip.stringValue = "跨设备同步由系统日历和提醒事项使用的账户管理。"
             }
         }
@@ -372,19 +424,43 @@ final class PreferencesPanel: NSPanel, NSWindowDelegate {
         return line
     }
     private func addPicker(_ i:Int, title:String, icon:String, choices:[String], selected:Int) {
-        let line = line(i,title:title,icon:icon,height:47)
+        let count = editingEffects ? NoticeEvent.all.count : page == .look ? 7 : NoticeKind.allCases.count
+        let height = rows.bounds.height / CGFloat(count)
+        let line = line(i,title:title,icon:icon,height:height)
         let picker = OptionsPanel.Picker(labels:choices,trackingMode:.selectOne,target:self,action:#selector(pick(_:)))
         picker.segmentDistribution = .fillEqually
-        picker.frame = CGRect(x: 173,y:10,width:247,height:27)
+        picker.frame = CGRect(x: 173,y:(height-27)/2,width:247,height:27)
         picker.tag = i
         picker.selectedSegment = selected
         picker.setAccessibilityLabel(title)
+        if page == .notifications, !editingEffects, NoticeKind.allCases[i] == .system {
+            picker.toolTip = "整机 CPU 持续高负载、内存压力、应用内存快速增长及磁盘空间不足。静默后停止采样。"
+        }
+        if editingEffects {
+            let preview = NSButton(title: "", target: self, action: #selector(previewEvent(_:)))
+            preview.frame = CGRect(x: 0, y: 0, width: 168, height: height)
+            preview.isBordered = false
+            preview.tag = i
+            preview.toolTip = "预览" + title
+            preview.setAccessibilityLabel("预览" + title)
+            line.addSubview(preview)
+        }
         line.addSubview(picker)
+    }
+    @objc private func previewEvent(_ sender: NSButton) {
+        noticeSample?.show(NoticeEvent.all[sender.tag], style: store.appearance)
     }
     @objc private func pick(_ sender:NSSegmentedControl) {
         let n = sender.selectedSegment
         guard n >= 0 else { return }
         var p = store.appearance
+        if editingEffects, let effect = NoticeEffect(rawValue: n) {
+            let event = NoticeEvent.all[sender.tag]
+            p.setEffect(effect, for: event)
+            store.appearance = p
+            noticeSample?.show(event, style: p)
+            return
+        }
         if page == .notifications {
             p.priorities[NoticeKind.allCases[sender.tag]] = n
         } else {
@@ -393,7 +469,10 @@ final class PreferencesPanel: NSPanel, NSWindowDelegate {
             case 1: p.expanded = n
             case 2: p.corners = n
             case 3: p.tint = n
-            default: p.speed = n
+            case 4: p.speed = n
+            case 5: p.ambientMotion = n == 1
+            case 6: p.menuClearance = n == 1
+            default: return
             }
         }
         store.appearance = p

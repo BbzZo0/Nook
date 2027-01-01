@@ -3,20 +3,32 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = Store(defaults: .standard)
-    private var downloads: DownloadWatch?
+    private var downloads = [DownloadWatch]()
+    private var health: SystemHealthWatch?
+    private var pendingHealth = [(issue: SystemIssue, time: TimeInterval)]()
+    private var healthRetry: DispatchWorkItem?
+    private var lastHealthAlert = [String: TimeInterval]()
     private var deferredDownloads = DeferredDownloads()
     private var downloadNotices: Bool { !UserDefaults.standard.bool(forKey: "disableDownloads") }
     private let updater = Updater()
     private var preferencesPanel: PreferencesPanel?
     private var shortcutEnabled = !UserDefaults.standard.bool(forKey: "disableSearchShortcut")
     private var shortcutUnavailable = false
-    private lazy var searchShortcut = SearchShortcut { [weak self] in self?.toggleSearch() }
+    private lazy var searchShortcut = SystemShortcut(.search) { [weak self] in self?.toggleSearch() }
+    private lazy var quitShortcut = SystemShortcut(.hoverQuit) { [weak self] in self?.quitIfHovered() }
+    private var quitting = false
     private var headphones: Headphones?
     private var persistentCharge: Bool { !UserDefaults.standard.bool(forKey: "disableCharge") }
     private var headphoneAlerts: Bool { !UserDefaults.standard.bool(forKey: "disableHeadphones") }
     let media = Media()
     private let rhythm = Rhythm()
     private var islands = [CGDirectDisplayID: Island]()
+    private lazy var menuPointer = MenuBarPointer { [weak self] point, option, buttons in
+        guard let self else { return }
+        for island in self.islands.values where !island.expanded && island.geometry.notched {
+            island.trackMenuPointer(at: point, option: option, buttons: buttons)
+        }
+    }
     private var statusItem: NSStatusItem?
     private var visible = true
     private var asleep = false
@@ -30,7 +42,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: "Nook 灵动岛")
         item.button?.toolTip = "Nook 灵动岛"
         statusItem = item
+        media.keyAccess = MediaKeyAccess { [weak self] in self?.offerMediaRestart() }
         store.presentPreferences = { [weak self] page in self?.showPreferences(page) }
+        store.incomingChanged = { [weak self] in self?.refreshIncoming() }
+        NotificationCenter.default.addObserver(self, selector: #selector(configureHealth),
+            name: IslandPreferences.changed, object: store)
+        NotificationCenter.default.addObserver(self, selector: #selector(syncMenuPointer),
+            name: IslandPreferences.changed, object: store)
         updater.changed = { [weak self] in self?.makeMenu() }
         updater.busy = { [weak self] in
             guard let self else { return true }
@@ -85,16 +103,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func sleeping() {
         asleep = true
+        menuPointer.stop()
+        quitShortcut.stop()
         searchShortcut.stop()
         islands.values.forEach { $0.dashboard?.lyric.stop() }
         stopDownloads()
+        configureHealth()
         configureHeadphones()
         closeMirrors()
         store.clipboard.suspend()
         media.stop()
     }
     @objc private func closeMirrors() {
-        islands.values.forEach { $0.dashboard?.endSearch(restoreFocus: false); $0.dismissMirror() }
+        islands.values.forEach {
+            $0.endMenuClearance(animated: false)
+            $0.dashboard?.endSearch(restoreFocus: false)
+            $0.dismissMirror()
+        }
     }
     @objc func woke() {
         asleep = false
@@ -105,11 +130,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.agenda.refresh(pull: true)
     }
 
+    @objc private func syncMenuPointer() {
+        guard visible, !asleep, store.appearance.avoidsMenuBar,
+              islands.values.contains(where: { $0.geometry.notched && $0.panel.onDesktop }) else {
+            menuPointer.stop()
+            return
+        }
+        menuPointer.start()
+        for island in islands.values where !island.expanded && island.geometry.notched {
+            island.trackMenuPointer(at: NSEvent.mouseLocation, option: NSEvent.modifierFlags.contains(.option),
+                                    buttons: NSEvent.pressedMouseButtons)
+        }
+    }
+
     // Suspend media on full-screen Spaces, but keep the directory event
     // stream alive. There may be no ordinary desktop at download time.
     @objc private func spaceChanged() {
         var active = false
         for island in islands.values {
+            island.refreshQuitHover()
+            island.refreshAmbient()
             island.dashboard?.progress.active = island.expanded && island.panel.onDesktop && island.dashboard?.search == nil
             if island.panel.onDesktop && island.expanded { island.dashboard?.lyric.sync() }
             else { island.dashboard?.lyric.stop() }
@@ -117,6 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if island.panel.onDesktop {
                 active = true
             } else {
+                island.endMenuClearance(animated: false)
                 island.dashboard?.endSearch(restoreFocus: false)
                 island.dismissMirror()
                 if visible && !asleep { deferredDownloads.append(island.takePendingDownloads()) }
@@ -126,8 +167,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         syncShortcut(active: active)
-        if visible && !asleep && downloadNotices {
-            if downloads == nil { startDownloads() }
+        syncMenuPointer()
+        syncHoverQuit()
+        configureHealth()
+        if visible && !asleep && (downloadNotices || store.incoming.enabled) {
+            if downloads.isEmpty { startDownloads() }
             showDownloadsIfPossible()
         } else {
             stopDownloads()
@@ -159,16 +203,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for island in islands.values { island.present(notice) }
     }
 
+    private func refreshIncoming() {
+        stopDownloads()
+        if visible && !asleep { startDownloads() }
+    }
+
     private func startDownloads() {
-        let watch = DownloadWatch()
-        watch.onReady = { [weak self] files in
-            guard let self, !self.asleep, self.visible, self.downloadNotices else { return }
-            self.deferredDownloads.append(files)
-            self.showDownloadsIfPossible()
+        for plan in store.incoming.watches(downloadNotices: downloadNotices) {
+            let watch = DownloadWatch(folder: plan.folder, includeLocal: plan.collect)
+            watch.onReady = { [weak self] files in
+                guard let self, !self.asleep, self.visible else { return }
+                let items = plan.collect ? files.filter { file in
+                    file.path != FileAction.destination.path &&
+                        !self.store.files.contains(where: { $0.url.path == file.path })
+                } : files
+                guard !items.isEmpty else { return }
+                if plan.collect { self.store.collect(items) }
+                if plan.notify {
+                    self.deferredDownloads.append(items)
+                    self.showDownloadsIfPossible()
+                }
+            }
+            watch.onMissing = { [weak self] in self?.store.forgetMissing($0) }
+            watch.onDenied = { [weak self, weak watch] in
+                guard let self, let watch, self.downloads.contains(where: { $0 === watch }) else { return }
+                self.downloadsUnavailable(plan)
+            }
+            downloads.append(watch)
+            if !watch.start() {
+                DispatchQueue.main.async { [weak watch] in watch?.onDenied?() }
+            }
         }
-        watch.onDenied = { [weak self] in self?.downloadsUnavailable() }
-        guard watch.start() else { downloadsUnavailable(); return }
-        downloads = watch
     }
 
     private func showDownloadsIfPossible() {
@@ -179,18 +244,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         target.offerDownloads(deferredDownloads.take())
     }
 
-    private func downloadsUnavailable() {
-        UserDefaults.standard.set(true, forKey: "disableDownloads")
-        stopDownloads()
+    private func downloadsUnavailable(_ plan: IncomingFolder.Watch) {
+        if plan.folder.path == IncomingFolder.downloads.path {
+            UserDefaults.standard.set(true, forKey: "disableDownloads")
+        }
+        if plan.collect { store.incoming.enabled = false }
+        else { refreshIncoming() }
         makeMenu()
-        present(.shareIssue("请允许访问「下载」文件夹"))
+        let name = plan.folder.path == IncomingFolder.downloads.path ? "下载" : plan.folder.lastPathComponent
+        present(.shareIssue("请检查「\(name)」访问权限"))
     }
 
     private func stopDownloads() {
-        downloads?.stop()
-        downloads = nil
+        downloads.forEach { $0.stop() }
+        downloads.removeAll()
         deferredDownloads = DeferredDownloads()
         islands.values.forEach { $0.cancelDownloads() }
+    }
+
+    @objc private func configureHealth() {
+        guard visible, !asleep, store.appearance.priority(.system) > 0,
+              islands.values.contains(where: { $0.panel.onDesktop }) else {
+            health = nil
+            pendingHealth.removeAll()
+            healthRetry?.cancel()
+            healthRetry = nil
+            return
+        }
+        guard health == nil else { return }
+        health = SystemHealthWatch { [weak self] issue in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let last = self.lastHealthAlert[issue.cooldownKey], now-last < 300 { return }
+            if self.pendingHealth.count >= 4 { self.pendingHealth.removeFirst() }
+            self.pendingHealth.append((issue, now))
+            self.showHealthIfPossible()
+        }
+    }
+
+    private func showHealthIfPossible() {
+        guard healthRetry == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        pendingHealth.removeAll { now-$0.time > 60 }
+        guard !pendingHealth.isEmpty else { return }
+        let available = islands.values.filter { $0.canPresentHealth }
+        if let island = available.first(where: { $0.geometry.screen.contains(NSEvent.mouseLocation) }) ?? available.first {
+            let issue = pendingHealth.removeFirst().issue
+            lastHealthAlert[issue.cooldownKey] = now
+            island.present(.system(issue))
+        }
+        guard !pendingHealth.isEmpty else { return }
+        let retry = DispatchWorkItem { [weak self] in
+            self?.healthRetry = nil
+            self?.showHealthIfPossible()
+        }
+        healthRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: retry)
     }
 
     private func configureHeadphones() {
@@ -232,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             else {
                 old?.tearDown()
                 island = Island(geometry: geometry, store: store, media: media, inbox: inbox)
+                island.quitHoverChanged = { [weak self] in self?.syncHoverQuit() }
                 island.levelsChanged = { [weak self] in
                     self?.syncRhythm()
                     // AppKit can update window visibility after the Space notification.
@@ -244,6 +354,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         previous.values.forEach { $0.tearDown() }
         spaceChanged()
+    }
+
+    private func offerMediaRestart() {
+        guard !quitting else { return }
+        let alert = NSAlert()
+        alert.messageText = "辅助功能已授权，请重启 Nook"
+        let busy = store.processingFiles
+        alert.informativeText = busy
+            ? "请在文件处理完成后重启 Nook，让系统媒体键权限完整生效。"
+            : "重启后再使用系统媒体键切歌。临时暂存、剪贴板历史和未提交的草稿会清空，原文件和工作组会保留。"
+        if !busy { alert.addButton(withTitle: "立即重启") }
+        alert.addButton(withTitle: busy ? "知道了" : "稍后")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn, !busy, !store.processingFiles, !quitting else { return }
+        // Release exclusive shortcuts before the replacement starts registering them.
+        quitting = true
+        searchShortcut.stop()
+        quitShortcut.stop()
+        let launch = NSWorkspace.OpenConfiguration()
+        launch.activates = false
+        launch.createsNewApplicationInstance = true
+        Task { [weak self] in
+            guard let self else { return }
+            let next = try? await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: launch)
+            if let next, next.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+               next.bundleIdentifier == Bundle.main.bundleIdentifier, !next.isTerminated {
+                NSApp.terminate(nil)
+                return
+            }
+            quitting = false
+            syncShortcut(active: islands.values.contains { $0.panel.onDesktop })
+            syncHoverQuit()
+            let failure = NSAlert()
+            failure.messageText = "无法自动重启 Nook"
+            failure.informativeText = "当前窗口已保留。请从菜单栏退出 Nook，再重新打开。"
+            failure.runModal()
+        }
     }
 
     @objc private func preferences() { showPreferences(.look) }
@@ -311,9 +458,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             active.dashboard?.endSearch()
         } else { openSearch() }
     }
+    // A nonactivating panel leaves the keyboard with the foreground application.
+    // Claim ⌘Q only while the pointer is on a visible island, even when pinned.
+    private var canQuitFromHover: Bool {
+        visible && !asleep && !quitting && islands.values.contains {
+            $0.quitHovered && $0.canQuitFromHover(at: NSEvent.mouseLocation)
+        }
+    }
+
+    private func syncHoverQuit() {
+        if canQuitFromHover { quitShortcut.start() }
+        else { quitShortcut.stop() }
+    }
+
+    private func quitIfHovered() {
+        // The cursor may already have left while the key was queued.
+        guard canQuitFromHover else { quitShortcut.stop(); return }
+        NSApp.terminate(nil)
+    }
+
     private func syncShortcut(active: Bool) {
         let unavailable: Bool
-        if visible && active && !asleep && shortcutEnabled {
+        if visible && active && !asleep && !quitting && shortcutEnabled {
             unavailable = !searchShortcut.start()
         } else {
             searchShortcut.stop()
@@ -340,7 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func timerSettings() { here()?.open(.timer) }
     @objc private func toggleDownloads() {
         UserDefaults.standard.set(downloadNotices, forKey: "disableDownloads")
-        if downloadNotices { spaceChanged() } else { stopDownloads() }
+        refreshIncoming()
         makeMenu()
     }
     @objc private func toggleHover() {
@@ -385,15 +551,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        quitting = true
+        quitShortcut.stop()
         guard store.processingFiles else { return .terminateNow }
         store.afterFileWork = { sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        menuPointer.stop()
+        media.keyAccess?.cancel()
         preferencesPanel?.close()
         searchShortcut.stop()
         updater.stop()
+        health = nil
+        healthRetry?.cancel()
         stopDownloads()
         store.windows.closeAll()
         store.clipboard.suspend()

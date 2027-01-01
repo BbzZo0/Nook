@@ -119,6 +119,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     let store: Store
     let media: Media
     private let margin: CGFloat = 20
+    private var artistOrigin: CGFloat { media.artwork == nil ? margin+3 : cover.frame.maxX+12 }
     let cover = ArtworkView()
     let chargeBadge = ChargeView(frame: .zero)
     let join = JoinButton()
@@ -165,10 +166,18 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     private enum ListState: Equatable {
         case tasks(UInt, task: UUID?, active: Bool, paused: Bool, minutes: Int, synced: Bool)
         case files(UInt)
+        case history(Page, UInt)
     }
     private var displayedList: ListState?
+    private var dragOrigin: (list: ListState, scrollY: CGFloat, selection: IndexSet)?
+    private var deferredPosition: PageReturn?
+    private(set) weak var landing: CALayer?
     private var completing: (revision: UInt, index: Int, row: ListRow)?
     private var tablePage: Page?
+    var listPage: Page {
+        if empty.dropping, page == .shelf, tablePage == .todos { return .todos }
+        return page
+    }
     private let content = Canvas(frame: .zero)
     private(set) var search: SearchPanel?
     private var returnToDraft = false
@@ -177,8 +186,13 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     let lyricButton = ActionButton("实时歌词", "quote.bubble", 13, .quietInk)
     var lyricHeight: CGFloat { lyric.isHidden ? 0 : lyric.preferredHeight }
     private var trackNeedsRefresh = false
+    private var displayedSong: UInt?
+    private var lyricRetry: DispatchWorkItem?
+    private var hoverLimit: TimeInterval?
     private var folding = false
     private var noticeJob: DispatchWorkItem?
+    private var noticeArt: NoticeArt?
+    private var noticeFade = false
     private(set) var showingNotice = false
     var readingOutputs = false
     private var previewingPosition = false
@@ -243,7 +257,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         playback.frame.origin = CGPoint(x: w-margin-playback.frame.width, y: cover.frame.midY-playback.frame.height/2)
         addSubview(playback)
         playback.onTransport = { [weak self] action in
-            self?.media.send(action) { [weak self] in self?.notice("请允许“辅助功能”权限") }
+            self?.media.send(action) { [weak self] in self?.notice("媒体键发送失败，请重试") }
         }
         track.setAccessibilityLabel("当前播放器或曲目")
         put(progress, margin-progress.inset, 67, contentWidth+2*progress.inset, 16)
@@ -254,7 +268,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         }
         tabs.frame.origin = CGPoint(x: margin, y: 83)
         content.addSubview(tabs)
-        tabs.onSelect = { [weak self] in self?.show($0) }
+        tabs.onSelect = { [weak self] in self?.selectTab($0) }
         put(completion, tabs.frame.minX + tabs.codex.frame.midX + 9, 83, 11, 32)
         completion.count = owner.surface.capsule.completion.count
         completion.activity = owner.inbox.activity
@@ -325,6 +339,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit {
+        lyricRetry?.cancel()
         noticeJob?.cancel()
         chatLoad?.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -337,6 +352,8 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     func configureToolbar() {
         let style = store.appearance
         cover.timing = style.timing
+        progress.timing = style.timing
+        empty.timing = style.timing
         tabs.arrange(style)
         if completion.isHidden != tabs.codex.isHidden {
             completion.isHidden = tabs.codex.isHidden
@@ -402,6 +419,37 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         CATransaction.commit()
     }
 
+    // Don't shift a control underneath a press. Allow a short grace period
+    // when aiming, but never wait indefinitely for a stationary pointer.
+    func deferLyricResize() -> Bool {
+        guard let island, island.canDeferLyrics, !folding, let window else { return false }
+        let location = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let overBody = content.frame.contains(location)
+        let manipulating = progress.isScrubbing || island.menuActive || island.dropping || island.draggingOut || landing != nil ||
+            (overBody && NSEvent.pressedMouseButtons != 0)
+        let aiming = overBody && content.hitTest(location) is NSControl
+        guard manipulating || aiming else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        if hoverLimit == nil { hoverLimit = now + 0.62 }
+        guard manipulating || now < (hoverLimit ?? now) else { return false }
+        if lyricRetry == nil {
+            let retry = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.lyricRetry = nil
+                self.lyric.sync()
+            }
+            lyricRetry = retry
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13, execute: retry)
+        }
+        return true
+    }
+
+    func cancelLyricResize() {
+        lyricRetry?.cancel()
+        lyricRetry = nil
+        hoverLimit = nil
+    }
+
     func fitLyrics() {
         let base = search != nil ? 67 + SearchPanel.height : (editingAgenda ? agendaEditor!.bodyHeight : Self.height(page, store: store))
         let total = base + lyricHeight
@@ -450,6 +498,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         if let text {
             if showingNotice {
                 noticeJob?.cancel()
+                clearNoticeArt()
                 showingNotice = false
                 join.setLink(nil)
                 download.update([])
@@ -475,6 +524,14 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
 
     func prepareForCollapse(animated: Bool) {
         folding = true
+        cancelLyricResize()
+        track.layer?.removeAnimation(forKey: "metadata")
+        artist.layer?.removeAnimation(forKey: "metadata")
+        deferredPosition = nil
+        stopLanding()
+        dragOrigin = nil
+        if table.selectedRow != -1 && island?.draggingOut != true { table.deselectAll(nil) }
+        clearNoticeArt()
         endTaskMotion()
         transitionPage(from: page, animated: false)
         holdingResult = false
@@ -503,11 +560,16 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             return
         }
         let song = media.track
+        let changing = displayedSong != nil && displayedSong != media.itemRevision
+        displayedSong = media.itemRevision
+        let animate = changing && island?.canAnimatePage == true && song != Track()
+        let titleChanged = track.stringValue != song.title
+        let artistChanged = artist.stringValue != song.subtitle
         lyric.sync()
         cover.update(media)
         chargeBadge.charge = store.charge
         chargeBadge.isHidden = store.charge == nil
-        let x: CGFloat = media.artwork == nil ? margin+3 : cover.frame.maxX+12
+        let x = artistOrigin
         let right = playback.frame.minX-12
         let single = !showingNotice && !progress.isScrubbing && song.subtitle.isEmpty && chargeBadge.isHidden
         let titleY = single ? (song == Track() ? 28 : 30) : 19
@@ -523,15 +585,34 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         download.frame = CGRect(x: x, y: 39, width: end-x, height: 24)
         artist.lineBreakMode = download.isHidden ? .byTruncatingTail : .byTruncatingMiddle
         let reserve: CGFloat = !download.isHidden ? 30 : (!join.isHidden ? 40 : 0)
-        artist.frame = CGRect(x: x, y: 43, width: end-x-reserve, height: 18)
+        let inset: CGFloat = noticeArt?.isHidden == false ? 21 : 0
+        noticeArt?.frame.origin = CGPoint(x: x, y: 42)
+        artist.frame = CGRect(x: x+inset, y: 43, width: end-x-reserve-inset, height: 18)
         track.font = song == Track() ? MusicType.idle : MusicType.title
         track.stringValue = song.title
         if !track.revealing { track.toolTip = song.title }
         if !showingNotice && !progress.isScrubbing {
             artist.font = MusicType.artist
             artist.stringValue = song.subtitle
+            if animate && artistChanged { revealMetadata(artist, delay: 0.045) }
+        } else {
+            artist.layer?.removeAnimation(forKey: "metadata")
         }
+        if animate && titleChanged { revealMetadata(track, delay: 0) }
         playback.update(playing: media.controlPlaying)
+    }
+
+    private func revealMetadata(_ label: NSTextField, delay: Double) {
+        guard let layer = label.layer, !label.stringValue.isEmpty else { return }
+        let timing = store.appearance.timing
+        let current = layer.animation(forKey: "metadata") != nil ? layer.presentation() : nil
+        let reveal = IslandMotion.group([
+            IslandMotion.change("opacity", from: current?.opacity ?? 0.33, to: 1),
+            IslandMotion.change("transform.translation.y", from: current?.transform.m42 ?? 2.5, to: 0)
+        ], duration: 0.215 * timing)
+        reveal.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay * timing
+        reveal.fillMode = .backwards
+        layer.add(reveal, forKey: "metadata")
     }
 
     @objc private func syncNotice(_ message: Notification) {
@@ -541,16 +622,55 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
     func hideDownload() {
         guard !download.isHidden else { return }
         noticeJob?.cancel()
+        clearNoticeArt()
         download.update([])
         showingNotice = false
         artist.textColor = .quietInk
         updateTrack()
     }
 
-    func notice(_ text: String, meeting: URL? = nil, files: [URL] = []) {
+    func stopNoticeMotion() {
+        noticeArt?.stop()
+        artist.layer?.removeAnimation(forKey: "transition")
+        noticeFade = false
+    }
+
+    private func clearNoticeArt() {
+        noticeArt?.clear()
+        artist.layer?.removeAnimation(forKey: "transition")
+        if noticeFade, island?.canAnimatePage == true { fadeNotice() }
+        noticeFade = false
+    }
+
+    private func fadeNotice() {
+        artist.wantsLayer = true
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = 0.22 * store.appearance.timing
+        fade.timingFunction = IslandPreferences.pageCurve
+        artist.layer?.add(fade, forKey: "transition")
+    }
+
+    func notice(_ text: String, meeting: URL? = nil, files: [URL] = [],
+                event: IslandNotice? = nil, replay: Bool = true) {
         download.update(files)
         join.setLink(meeting)
         noticeJob?.cancel()
+        if let event {
+            if noticeArt == nil {
+                let art = NoticeArt(frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+                addSubview(art, positioned: .below, relativeTo: download)
+                noticeArt = art
+            }
+            noticeArt?.frame.origin = CGPoint(x: artistOrigin, y: 42)
+            let style = store.appearance
+            let effect = style.effect(for: event.category)
+            let animate = replay && island?.canAnimatePage == true
+            noticeFade = effect != .still && animate
+            if noticeArt?.show(event, effect: effect, timing: style.timing, replay: animate) == true {
+                fadeNotice()
+            } else if !noticeFade { artist.layer?.removeAnimation(forKey: "transition") }
+        } else { clearNoticeArt() }
         showingNotice = true
         artist.font = MusicType.message
         artist.stringValue = text
@@ -558,6 +678,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         updateTrack()
         if !files.isEmpty { return }
         let job = DispatchWorkItem { [weak self] in
+            self?.clearNoticeArt()
             self?.showingNotice = false
             self?.join.setLink(nil)
             self?.artist.textColor = .quietInk
@@ -597,23 +718,108 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         let views: [NSView?] = [scroll, empty, status, fieldBox, today, settings, agendaBar, deviceBar, trayBar]
         for case let view? in views {
             guard let layer = view.layer else { continue }
-            let prior = animated && layer.animation(forKey: "page") != nil ? layer.presentation()?.opacity : nil
+            // A rapid reversal reuses the visible list. Continue from its
+            // current offset and opacity, without snapping to the opposite edge.
+            let prior = animated && layer.animation(forKey: "page") != nil ? layer.presentation() : nil
             layer.removeAnimation(forKey: "page")
             guard animated, !view.isHidden, !(insideTray && view === trayBar) else { continue }
-            let alpha = IslandMotion.change("opacity", from: min(prior ?? 0.42, 0.56), to: 1)
-            if offset == 0 {
+            let alpha = IslandMotion.change("opacity", from: prior?.opacity ?? 0.42, to: 1)
+            let start = prior?.transform.m41 ?? offset
+            if abs(start) < 0.1 {
                 alpha.duration = 0.18 * style.timing
                 alpha.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 layer.add(alpha, forKey: "page")
             } else {
-                let slide = IslandMotion.change("transform.translation.x", from: offset, to: 0)
-                layer.add(IslandMotion.group([slide, alpha], duration: style.pageDuration), forKey: "page")
+                let slide = IslandMotion.change("transform.translation.x", from: start, to: 0)
+                let fraction = prior == nil ? 1 : max(0.50, min(1, abs(start)/9))
+                layer.add(IslandMotion.group([slide, alpha], duration: style.pageDuration * fraction), forKey: "page")
             }
         }
     }
 
+    // Reselecting a local list should not clear a selection or scroll to the top.
+    // Explicit navigation (search results, parking new files, Codex retry) still refreshes.
+    func selectTab(_ target: Page) {
+        guard target != page || !target.isLocalList || search != nil else { return }
+        show(target)
+    }
+
+    func rememberDragOrigin() {
+        guard let list = displayedList, !scroll.isHidden else { return }
+        dragOrigin = (list, scroll.contentView.bounds.minY, table.selectedRowIndexes)
+    }
+
+    func finishDrag(restoring: Bool) {
+        defer { dragOrigin = nil }
+        guard restoring, let origin = dragOrigin, displayedList == origin.list, !scroll.isHidden else { return }
+        if !origin.selection.isEmpty { table.selectRowIndexes(origin.selection, byExtendingSelection: false) }
+        if origin.scrollY > 0 {
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: origin.scrollY))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    private func stopLanding() {
+        landing?.removeFromSuperlayer()
+        landing = nil
+        tabs.shelf.layer?.removeAnimation(forKey: "count")
+    }
+
+    // One small symbol even for a multi-file drag. No file reads or snapshots.
+    func landed(at point: CGPoint, countChanged: Bool) {
+        guard island?.canAnimatePage == true, page == .shelf, !scroll.isHidden,
+              table.numberOfRows > 0, let layer else { return }
+        layoutSubtreeIfNeeded()
+        guard let row = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? ListRow,
+              let image = row.icon.image else { return }
+        row.layoutSubtreeIfNeeded()
+        let target = row.icon.convert(row.icon.bounds, to: self)
+        guard !target.isEmpty else { return }
+        stopLanding()
+        let token = CALayer()
+        let start = convert(point, from: nil)
+        let end = CGPoint(x: target.midX, y: target.midY)
+        let timing = store.appearance.timing
+        token.contentsScale = window?.backingScaleFactor ?? 2
+        token.contents = image.layerContents(forContentsScale: token.contentsScale)
+        token.contentsGravity = .resizeAspect
+        token.frame = target
+        token.opacity = 0
+        let path = CGMutablePath()
+        path.move(to: start)
+        path.addQuadCurve(to: end, control: CGPoint(x: start.x * 0.38 + end.x * 0.62,
+                                                   y: min(start.y, end.y) - 15))
+        let travel = CAKeyframeAnimation(keyPath: "position")
+        travel.path = path
+        let shrink = IslandMotion.change("transform.scale", from: 1.65, to: 1)
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0.92, 0.95, 0]
+        fade.keyTimes = [0, 0.77, 1]
+        let group = CAAnimationGroup()
+        group.duration = 0.31 * timing
+        group.timingFunction = IslandPreferences.pageCurve
+        let parts: [CAAnimation] = [travel, shrink, fade]
+        parts.forEach { $0.duration = group.duration }
+        group.animations = parts
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak token] in token?.removeFromSuperlayer() }
+        layer.addSublayer(token)
+        landing = token
+        token.add(group, forKey: "land")
+        if countChanged {
+            let pulse = CAKeyframeAnimation(keyPath: "opacity")
+            pulse.values = [0.68, 1]
+            pulse.duration = group.duration
+            tabs.shelf.layer?.add(pulse, forKey: "count")
+        }
+        CATransaction.commit()
+    }
+
     func show(_ target: Page, dropping: Bool = false, automatic: Bool = false) {
         guard target != .mirror || island?.expanded == true else { return }
+        deferredPosition = nil
+        if landing != nil { stopLanding() }
         holdingResult = false
         if search != nil { endSearch(restoreFocus: false) }
         if target != .screenshots && island?.draggingOut != true { imageExport = nil }
@@ -656,7 +862,7 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
             content.addSubview(view)
             view.start(in: island)
         }
-        if scroll.contentView.bounds.origin != .zero {
+        if !dropping && scroll.contentView.bounds.origin != .zero {
             scroll.contentView.scroll(to: .zero)
             scroll.reflectScrolledClipView(scroll.contentView)
         }
@@ -818,11 +1024,18 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
                           height: hasHeader ? height-176 : (tray ? height-180 : (listOnly ? height-142 : max(0, height-184))))
         status.frame.origin.y = round(area.midY - status.frame.height/2)
         empty.frame = area
+        // Keep the existing list untouched under the drop destinations.
+        // A cancelled drag restores it without rebuilding the covered rows.
+        // History pages still go through the normal preview cleanup below.
+        if empty.dropping && shelf && (tablePage == .todos || tablePage == .shelf) {
+            scroll.isHidden = true
+            empty.isHidden = false
+            return
+        }
         scroll.frame = area
         scroll.verticalScroller?.controlSize = page == .codex ? .small : .regular
         if table.frame.width != area.width { table.frame.size.width = area.width }
         if table.tableColumns.first?.width != area.width { table.tableColumns.first?.width = area.width }
-        if table.selectedRow != -1 { table.deselectAll(nil) }
         let switchingLists = tablePage != page && page.isLocalList && tablePage?.isLocalList == true
         if tablePage != page {
             // A column reload can replace a cell without removing its row view.
@@ -840,10 +1053,12 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
         refreshRows(reusingViews: switchingLists)
         scroll.isHidden = composing || numberOfRows(in: table) == 0 || empty.dropping
         empty.isHidden = !shelf || !scroll.isHidden
+        if let position = deferredPosition, !scroll.isHidden { restorePosition(position) }
         if store.failedToRead && page == .todos { notice("待办文件无法读取") }
     }
 
     func refreshRows(reusingViews: Bool = false) {
+        guard listPage == page else { return }
         if let completing {
             if page == .todos && completing.revision == store.taskRevision { return }
             endTaskMotion()
@@ -856,17 +1071,33 @@ final class Dashboard: Canvas, NSTextFieldDelegate {
                            paused: clock.paused, minutes: clock.focusMinutes, synced: store.reminders?.enabled == true)
         case .shelf:
             state = .files(store.fileRevision)
-        default:
-            // Never preserve history rows across a change of page.
-            state = nil
+        case .clipboard: state = .history(page, store.clipboard.textRevision)
+        case .screenshots: state = .history(page, store.clipboard.imageRevision)
+        default: state = nil
         }
         guard state == nil || state != displayedList else { return }
+        if table.selectedRow != -1 { table.deselectAll(nil) }
+        let previous = displayedList
         displayedList = state
         // A full reload discards AppKit's reuse queue. Switching the four
         // local lists only changes row count, metrics and the content column.
         guard reusingViews else { table.reloadData(); return }
         let count = numberOfRows(in: table)
         if table.numberOfRows != count { table.noteNumberOfRowsChanged() }
+        // Tasks and files share the same row class and dimensions. Rebind
+        // only attached rows, avoiding detaching all their controls on every switch.
+        if count > 0, (page == .todos || page == .shelf), let previous {
+            switch previous {
+            case .tasks, .files:
+                table.enumerateAvailableRowViews { rowView, row in
+                    guard row >= 0, row < count, let cell = rowView.view(atColumn: 0) as? ListRow else { return }
+                    if self.page == .todos { cell.configure(task: self.displayedTask(at: row), owner: self) }
+                    else { cell.configure(item: self.store.files[row], owner: self) }
+                }
+                return
+            case .history: break
+            }
+        }
         if count > 0 {
             table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<count), columnIndexes: IndexSet(integer: 0))
         }
@@ -1124,5 +1355,76 @@ extension Dashboard {
             window.makeKey()
             window.makeFirstResponder(table)
         } else { endFocus() }
+    }
+}
+
+/// References only. A brief return must never keep a screenshot, clipboard
+/// payload, chat title, row view or camera session alive.
+struct PageReturn {
+    enum Row: Equatable { case local(UUID), external(String) }
+    let page: Page
+    let expires: TimeInterval
+    let top: Row?
+    let offset: CGFloat
+    let selection: Set<UUID>
+
+    func available(at time: TimeInterval, store: Store) -> Bool {
+        guard time < expires, page != .mirror else { return false }
+        if page == .agenda && !store.agenda.enabled { return false }
+        let tab: Page = page.isHistory ? .shelf : page
+        return !store.appearance.hidden.contains { $0.page == tab }
+    }
+}
+
+extension Dashboard {
+    private func rowKey(at index: Int) -> PageReturn.Row? {
+        switch page {
+        case .todos: return .local(displayedTask(at: index).id)
+        case .shelf: return .local(store.files[index].id)
+        case .clipboard: return .local(store.clipboard.items[index].id)
+        case .screenshots: return .local(store.clipboard.screenshots[index].id)
+        case .agenda: return .external(store.agenda.entries[index].key)
+        case .codex: return .external(chats[index].id)
+        case .devices: return .external(store.bluetooth.devices[index].name)
+        case .mirror, .timer: return nil
+        }
+    }
+
+    func returnPoint(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> PageReturn? {
+        guard page != .mirror, search == nil, !editingAgenda, !empty.dropping else { return nil }
+        let count = scroll.isHidden ? 0 : min(table.numberOfRows, numberOfRows(in: table))
+        let y = max(0, scroll.contentView.bounds.minY)
+        let row = table.row(at: CGPoint(x: 1, y: y + 0.01))
+        let hasAnchor = (0..<count).contains(row)
+        var selection = Set<UUID>()
+        for index in table.selectedRowIndexes where index < count {
+            if case let .local(id) = rowKey(at: index) { selection.insert(id) }
+        }
+        return PageReturn(page: page, expires: now + 3, top: hasAnchor ? rowKey(at: row) : nil,
+                          offset: hasAnchor ? y - table.rect(ofRow: row).minY : 0, selection: selection)
+    }
+
+    func restorePosition(_ point: PageReturn) {
+        deferredPosition = nil
+        guard page == point.page, point.top != nil || !point.selection.isEmpty else { return }
+        if scroll.isHidden {
+            if page == .codex || page == .devices || page == .agenda { deferredPosition = point }
+            return
+        }
+        var selected = IndexSet()
+        var top: Int?
+        for index in 0..<min(table.numberOfRows, numberOfRows(in: table)) {
+            let key = rowKey(at: index)
+            if top == nil && key == point.top { top = index }
+            if case let .local(id) = key, point.selection.contains(id) { selected.insert(index) }
+            if top != nil && selected.count == point.selection.count { break }
+        }
+        if !selected.isEmpty { table.selectRowIndexes(selected, byExtendingSelection: false) }
+        if let top {
+            let clip = scroll.contentView
+            let y = table.rect(ofRow: top).minY + point.offset
+            clip.scroll(to: CGPoint(x: 0, y: min(max(0, y), max(0, table.frame.height - clip.bounds.height))))
+            scroll.reflectScrolledClipView(clip)
+        }
     }
 }

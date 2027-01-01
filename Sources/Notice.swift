@@ -3,11 +3,12 @@ import AppKit
 enum IslandNotice {
     case headphones(String, Int?)
     case disconnected
-    case download([URL])
+    case download([URL], staged: Bool = false)
+    case system(SystemIssue)
     case shareIssue(String)
 
     var downloads: [URL] {
-        if case .download(let files) = self { return files }
+        if case .download(let files, _) = self { return files }
         return []
     }
     case focusFinished(Int, Int)
@@ -25,7 +26,10 @@ enum IslandNotice {
         case .headphones(let name, _): return name
         case .disconnected: return "未连接蓝牙耳机"
         case .shareIssue(let message): return message
-        case .download(let files): return files.count == 1 ? files[0].lastPathComponent : "\(files.count) 个文件已下载"
+        case .system(let issue): return issue.title
+        case .download(let files, let staged):
+            if files.count == 1 { return files[0].lastPathComponent }
+            return staged ? "\(files.count) 个新项目" : "\(files.count) 个文件已下载"
         case .focusFinished: return "专注结束"
         case .breakFinished: return "休息结束"
         case .screenshot: return "已暂存图片"
@@ -36,7 +40,10 @@ enum IslandNotice {
         switch self {
         case .headphones: return "已连接"
         case .disconnected: return "请检查音频输出"
-        case .download(let files): return files.count == 1 ? "下载完成  ·  拖出使用或点击暂存" : "拖出全部文件或点击暂存"
+        case .system(let issue): return issue.detail
+        case .download(let files, let staged):
+            if staged { return "自动暂存  ·  拖出使用或点击保留" }
+            return files.count == 1 ? "下载完成  ·  拖出使用或点击暂存" : "拖出全部文件或点击暂存"
         case .shareIssue: return "请检查文件或设备"
         case .focusFinished(let minutes, let rest):
             return rest > 0 ? "已专注 \(minutes) 分钟 · 休息 \(rest) 分钟" : "已专注 \(minutes) 分钟"
@@ -62,7 +69,9 @@ final class NoticeView: Canvas {
     private let title = label("", 13, .mainInk, .medium)
     private let subtitle = label("", 11, .quietInk)
     private let value = label("", 12, .mainInk, .medium)
-    private var glyph: NSImage?
+    let art = NoticeArt(frame: CGRect(x: 15, y: 10, width: 36, height: 36))
+    private var leaving = false
+    private var revision: UInt = 0
     private var charge: Int?
 
     override init(frame: CGRect) {
@@ -70,7 +79,9 @@ final class NoticeView: Canvas {
         wantsLayer = true
         value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         value.alignment = .right
+        addSubview(art)
         [title, subtitle, value, join, download].forEach(addSubview)
+        isHidden = true
     }
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -80,47 +91,70 @@ final class NoticeView: Canvas {
         return join.isHidden ? nil : join.hitTest(local)
     }
 
-    func display(_ message: IslandNotice, animated: Bool) {
-        switch message {
-        case .focusFinished, .breakFinished: glyph = symbol("timer", 18, .mainInk)
-        case .headphones, .disconnected: glyph = symbol("headphones", 18, .mainInk)
-        case .shareIssue: glyph = symbol("exclamationmark.circle", 18, .mainInk)
-        case .download(let files):
-            glyph = files.count == 1 ? NSWorkspace.shared.icon(forFile: files[0].path).copy() as? NSImage :
-                symbol("doc.on.doc", 16, .mainInk)
-            if files.count == 1 { glyph?.size = NSSize(width: 28, height: 28) }
-        case .agenda: glyph = symbol("calendar", 18, .mainInk)
-        case .screenshot(let preview, _):
-            let scale = 30 / CGFloat(max(preview.width, preview.height))
-            glyph = NSImage(cgImage: preview, size: .init(width: CGFloat(preview.width) * scale,
-                                                         height: CGFloat(preview.height) * scale))
-        }
-        download.update(message.downloads)
+    func display(_ message: IslandNotice, animated: Bool, style: IslandPreferences = .init(),
+                 preview: Bool = false, replay: Bool = true) {
+        let effect = animated ? style.effect(for: message.category) : .still
+        revision &+= 1
+        let entering = isHidden || leaving || preview
+        leaving = false
+        layer?.removeAnimation(forKey: "depart")
+        isHidden = false
+        let play = art.show(message, effect: effect, timing: style.timing, preview: preview, replay: replay)
+        download.update(preview ? [] : message.downloads)
         title.lineBreakMode = download.isHidden ? .byTruncatingTail : .byTruncatingMiddle
         title.stringValue = message.title
         subtitle.stringValue = message.detail
         charge = message.charge
-        join.setLink(message.meeting)
+        join.setLink(preview ? nil : message.meeting)
         value.stringValue = charge.map { "\($0)%" } ?? ""
         setAccessibilityLabel(message.summary)
-        isHidden = false
         needsLayout = true
         needsDisplay = true
-        if animated {
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0
-            fade.toValue = 1
-            fade.duration = 0.24
+        if play {
+            // New events can arrive while another is on screen. Never blank a visible banner.
+            let fade = IslandMotion.change("opacity", from: entering ? 0 : 0.75, to: 1)
+            fade.duration = (entering ? 0.32 : 0.18) * style.timing
+            fade.timingFunction = IslandPreferences.pageCurve
             layer?.add(fade, forKey: "appear")
-        }
+        } else if effect == .still || !replay { layer?.removeAnimation(forKey: "appear") }
     }
-    func dismiss() {
+
+    func stopMotion() {
+        art.stop()
+        layer?.removeAnimation(forKey: "appear")
+        if leaving { dismiss() }
+    }
+
+    func dismiss(animated: Bool = false, timing: Double = 1) {
+        guard !isHidden else { return }
+        // Release action targets immediately, even during the short exit.
         join.setLink(nil)
         download.update([])
+        setAccessibilityLabel(nil)
+        art.stop()
+        layer?.removeAnimation(forKey: "appear")
+        if animated, !leaving, let layer, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            leaving = true
+            let fade = IslandMotion.change("opacity", from: layer.presentation()?.opacity ?? 1, to: 0)
+            fade.duration = 0.13 * timing
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            fade.fillMode = .forwards
+            fade.isRemovedOnCompletion = false
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self, revision] in
+                if self?.revision == revision && self?.leaving == true { self?.dismiss() }
+            }
+            layer.add(fade, forKey: "depart")
+            CATransaction.commit()
+            return
+        }
+        leaving = false
+        layer?.removeAnimation(forKey: "depart")
         title.stringValue = ""
         subtitle.stringValue = ""
-        setAccessibilityLabel(nil)
-        glyph = nil
+        value.stringValue = ""
+        charge = nil
+        art.clear()
         isHidden = true
     }
     override func layout() {
@@ -138,11 +172,6 @@ final class NoticeView: Canvas {
         NSColor.ink(0xFFFFFF, 0.12).setStroke()
         circle.lineWidth = 0.65
         circle.stroke()
-        if let glyph {
-            glyph.draw(in: CGRect(x: round(33 - glyph.size.width/2), y: round(28 - glyph.size.height/2),
-                                  width: glyph.size.width, height: glyph.size.height), from: .zero,
-                       operation: .sourceOver, fraction: 0.94, respectFlipped: true, hints: nil)
-        }
         guard let charge else { return }
         let box = CGRect(x: bounds.width-43, y: 22.5, width: 22, height: 11)
         NSColor.ink(0xFFFFFF, 0.52).setStroke()

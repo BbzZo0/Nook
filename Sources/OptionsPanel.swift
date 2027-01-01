@@ -241,6 +241,12 @@ final class OptionsPanel: Canvas, FavoriteHost, LyricDialogHost {
             toggle("复制图片时短暂预览", "photo", detail: "在鼠标所在的屏幕预览 2 秒", on: store.clipboard.showPreview) {
                 $0.store.clipboard.showPreview = $1
             }
+            toggle("反向文件暂存", "tray.and.arrow.down", detail: "自动收取「\(store.incoming.name)」中的新项目",
+                   on: store.incoming.enabled) { pane, on in
+                pane.store.incoming.enabled = on
+            }
+            let folder = command("监听文件夹", "folder", verb: "选择…") { pane in pane.chooseIncomingFolder() }
+            folder.toolTip = store.incoming.url.path
             if store.windows.hasPins {
                 command("屏幕贴图", "rectangle.on.rectangle", verb: "全部关闭") { [weak self] pane in
                     pane.store.windows.closePins()
@@ -273,8 +279,29 @@ final class OptionsPanel: Canvas, FavoriteHost, LyricDialogHost {
         needsDisplay = true
     }
 
+    private func chooseIncomingFolder() {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.title = "选择自动暂存的文件夹"
+        panel.prompt = "选择并开启"
+        panel.message = "只收取该文件夹顶层的新项目，不导入已有文件。"
+        panel.directoryURL = store.incoming.url
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            let folder = url.standardizedFileURL.resolvingSymlinksInPath()
+            guard folder.path != "/" else { self.onMessage?("请选择具体的文件夹"); return }
+            var incoming = self.store.incoming
+            incoming.url = folder
+            incoming.enabled = true
+            self.store.incoming = incoming
+        }
+    }
+
     @objc private func selectMode(_ mode: NSSegmentedControl) {
-        UserDefaults.standard.set(mode.selectedSegment == 1, forKey: Media.keyMode)
+        media.selectMediaKeys(mode.selectedSegment == 1)
     }
 
     private func lyrics() {

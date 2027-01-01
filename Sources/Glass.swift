@@ -1,6 +1,63 @@
 import AppKit
 import QuartzCore
 
+/// Move the existing light, independently of the crossfade between album colours.
+/// Additive coordinates stay relative to the artwork as the panel changes height.
+enum AmbientMotion {
+    static func update(_ light: CAGradientLayer, running: Bool, settle: Bool) {
+        let key = "ambient"
+        let resting = "ambient-rest"
+        if running {
+            guard light.animation(forKey: key) == nil else { return }
+            let group = CAAnimationGroup()
+            group.duration = 6.4
+            group.autoreverses = true
+            group.repeatCount = .infinity
+            group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            group.animations = [("startPoint", 0.39, 0.21), ("endPoint", 0.15, 0.12)].map { path, x, y in
+                let drift = CABasicAnimation(keyPath: path)
+                drift.isAdditive = true
+                drift.fromValue = NSValue(point: .zero)
+                drift.toValue = NSValue(point: CGPoint(x: x, y: y))
+                drift.duration = group.duration
+                return drift
+            }
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1
+            pulse.toValue = 0.74
+            pulse.duration = group.duration
+            group.animations?.append(pulse)
+            light.add(group, forKey: key)
+        } else {
+            if !settle { light.removeAnimation(forKey: resting) }
+            guard light.animation(forKey: key) != nil else { return }
+            let shown = light.presentation()
+            light.removeAnimation(forKey: key)
+            if settle, let shown {
+                let group = CAAnimationGroup()
+                group.duration = 1.25
+                group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                group.animations = ["startPoint", "endPoint", "opacity"].map { path in
+                    let fade = CABasicAnimation(keyPath: path)
+                    fade.isAdditive = true
+                    if path == "opacity" {
+                        fade.fromValue = shown.opacity - light.opacity
+                        fade.toValue = 0
+                    } else {
+                        let p = path == "startPoint" ? shown.startPoint : shown.endPoint
+                        let base = path == "startPoint" ? light.startPoint : light.endPoint
+                        fade.fromValue = NSValue(point: CGPoint(x: p.x-base.x, y: p.y-base.y))
+                        fade.toValue = NSValue(point: .zero)
+                    }
+                    fade.duration = group.duration
+                    return fade
+                }
+                light.add(group, forKey: resting)
+            }
+        }
+    }
+}
+
 /// Cover colour and glass reflections over the opaque black backing.
 final class GlassRim {
     let layer = CALayer()
@@ -70,7 +127,11 @@ final class GlassRim {
                 let change = CABasicAnimation(keyPath: "colors")
                 change.fromValue = previous
                 change.toValue = colors
-                change.duration = 0.72 * timing
+                // A new cover replaces this animation under the same key.
+                // Hold the visible palette through short bursts of skips.
+                change.beginTime = gradient.convertTime(CACurrentMediaTime(), from: nil) + 0.125 * timing
+                change.fillMode = .backwards
+                change.duration = 0.595 * timing
                 change.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 gradient.add(change, forKey: "song")
             }
@@ -81,7 +142,12 @@ final class GlassRim {
         CATransaction.commit()
     }
 
+    func breathe(_ play: Bool, settle: Bool) {
+        AmbientMotion.update(glow, running: play && tint != nil && intensity > 0 && !layer.isHidden, settle: settle)
+    }
+
     func hide(duration: CFTimeInterval = 0) {
+        breathe(false, settle: false)
         let start = layer.presentation()?.opacity ?? layer.opacity
         layer.removeAnimation(forKey: "resize")
         layer.removeAnimation(forKey: "reveal")

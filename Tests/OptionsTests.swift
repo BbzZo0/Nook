@@ -92,21 +92,36 @@ extension NookTests {
             precondition(mode.segmentCount == 2 && (0...1).contains(mode.selectedSegment))
             let savedMode = UserDefaults.standard.object(forKey: Media.keyMode)
             defer { UserDefaults.standard.set(savedMode, forKey: Media.keyMode) }
+            var settingsOpens = 0
+            let permission = MediaKeyAccess(status: { .blocked }, request: { false },
+                                            openSettings: { settingsOpens += 1 }, granted: { preconditionFailure() })
+            pane.media.keyAccess = permission
             for index in [1, 0] {
                 mode.selectedSegment = index
                 mode.sendAction(mode.action, to: mode.target)
                 precondition(UserDefaults.standard.bool(forKey: Media.keyMode) == (index == 1))
                 precondition(mode.isSelected(forSegment: index) && !mode.isSelected(forSegment: 1-index))
+                precondition(permission.watching == (index == 1))
+                if index == 1 {
+                    for action in Transport.allCases {
+                        pane.media.send(action) { preconditionFailure("Denied media keys must open settings, not a banner") }
+                    }
+                }
             }
+            precondition(settingsOpens == 1)
+            pane.media.keyAccess = nil
             sidebar[PreferencePage.shelf.rawValue].performClick(nil)
             pane = settings.options!
             precondition(pane.section == .shelf)
             let toggles = controls(NSButton.self).filter { !($0 is ActionButton) }
-            precondition(toggles.count == 2 && toggles[0].state == .on && toggles[1].state == .off)
+            precondition(toggles.count == 3 && toggles[0].state == .on && toggles[1].state == .off && toggles[2].state == .off)
             toggles[0].performClick(nil)
             precondition(!store.removeAfterDrop && !store.clipboard.showPreview)
             toggles[1].performClick(nil)
             precondition(!store.removeAfterDrop && store.clipboard.showPreview)
+            toggles[2].performClick(nil)
+            precondition(store.incoming.enabled && IncomingFolder(defaults: defaults).enabled)
+            store.incoming.enabled = false
             settings.select(.lyrics)
             pane = settings.options!
             let sources = controls(ActionButton.self).first { $0.toolTip == "歌词来源" }!

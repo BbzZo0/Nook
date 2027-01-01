@@ -51,9 +51,9 @@ final class ShelfBar: Canvas {
         refresh.frame = pause.frame.offsetBy(dx: -32, dy: 0)
         caption.frame = CGRect(x: 194, y: 7, width: bounds.width-264, height: 16)
         caption.alignment = .right
-        files.onPress = { [weak owner] in owner?.show(.shelf) }
-        shots.onPress = { [weak owner] in owner?.show(.screenshots) }
-        clips.onPress = { [weak owner] in owner?.show(.clipboard) }
+        files.onPress = { [weak owner] in owner?.selectTab(.shelf) }
+        shots.onPress = { [weak owner] in owner?.selectTab(.screenshots) }
+        clips.onPress = { [weak owner] in owner?.selectTab(.clipboard) }
         pause.onPress = { [weak owner] in owner?.store.clipboard.toggle() }
         refresh.onPress = { [weak owner] in
             guard let owner, owner.page == .clipboard else { return }

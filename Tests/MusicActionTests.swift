@@ -57,6 +57,8 @@ extension NookTests {
         let bar = board.progress
         let original = board.lyric.subviews.first as! NSTextField
         let secondLine = board.lyric.subviews.last as! NSTextField
+        precondition(board.lyric.toolTip == nil && original.toolTip == nil && secondLine.toolTip == nil)
+        precondition(!original.allowsExpansionToolTips && !secondLine.allowsExpansionToolTips)
         func mouse(_ seconds: Double, _ type: NSEvent.EventType, option: Bool = false) -> NSEvent {
             let x = bar.inset + (bar.bounds.width - 2*bar.inset) * seconds/40
             let p = bar.convert(.init(x: x, y: bar.bounds.midY), to: nil)
@@ -68,6 +70,7 @@ extension NookTests {
         store.lyrics.adjust(2, for: song)
         bar.mouseDown(with: mouse(9.9, .leftMouseDown))
         precondition(original.stringValue == "B" && secondLine.stringValue == "乙")
+        precondition(board.lyric.toolTip == nil)
         bar.mouseDragged(with: mouse(25, .leftMouseDragged))
         precondition(original.stringValue == "C" && secondLine.isHidden && media.time.elapsed == 2 && seeks.isEmpty)
         send(song.title, at: 3)

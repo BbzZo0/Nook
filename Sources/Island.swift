@@ -36,8 +36,15 @@ final class Surface: Canvas {
     private let silhouette = CAShapeLayer()
     private var transitionStart: CGPath?
     private var expansionEnd: CFTimeInterval = 0
+    private(set) var foldMotion: FoldMotion?
     private var rim: GlassRim?
     private var banner: NoticeView?
+    func stopNoticeMotion() {
+        banner?.stopMotion()
+        capsule.completion.cancelArrival()
+        island?.dashboard?.completion.cancelArrival()
+        island?.dashboard?.stopNoticeMotion()
+    }
     var download: DownloadHandle? { banner?.download }
     var hasDownload: Bool { download?.isHidden == false }
     var hasMeeting: Bool { banner?.join.link != nil }
@@ -63,7 +70,7 @@ final class Surface: Canvas {
         super.updateTrackingAreas()
         guard tracking == nil else { return }
         let area = NSTrackingArea(rect: .zero,
-            options: [.mouseEnteredAndExited, .inVisibleRect, .activeAlways, .enabledDuringMouseDrag],
+            options: [.mouseEnteredAndExited, .mouseMoved, .inVisibleRect, .activeAlways, .enabledDuringMouseDrag],
             owner: self, userInfo: nil)
         tracking = area
         addTrackingArea(area)
@@ -71,6 +78,10 @@ final class Surface: Canvas {
 
     override func mouseEntered(with event: NSEvent) { island?.entered() }
     override func mouseExited(with event: NSEvent) { island?.exited() }
+    override func mouseMoved(with event: NSEvent) {
+        if island?.clearingMenuBar == true && window?.ignoresMouseEvents == true { return }
+        island?.updateQuitHover(containsGlass(convert(event.locationInWindow, from: nil)))
+    }
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) { island?.showMenu(); return }
         if island?.expanded == false { island?.open() }
@@ -105,11 +116,12 @@ final class Surface: Canvas {
         return !urls.isEmpty
     }
 
-    func shape(_ geometry: Geometry, open: Bool, notice: Bool = false) -> CGPath {
+    func shape(_ geometry: Geometry, open: Bool, notice: Bool = false, clearing: Bool = false,
+               fraction: CGFloat = 1) -> CGPath {
         let size = notice ? geometry.noticeRect.size : (open ? geometry.full : geometry.compact)
-        let width = size.width
+        let width = clearing ? size.width - (size.width - geometry.cutout) * fraction : size.width
         let x = (bounds.width-width)/2
-        let bottom = size.height
+        let bottom = size.height - (clearing ? max(0, size.height - geometry.inset) * fraction : 0)
         let r: CGFloat = notice ? 22 : (open ? geometry.bottomRadius : min(geometry.style.smallRadius, bottom/2))
         // The top edge stays beyond the clip, including every intermediate frame.
         // This keeps the display edge perfectly flush, without a bright seam.
@@ -127,6 +139,13 @@ final class Surface: Canvas {
     }
 
     // Resize the window once. Core Animation runs the transition without per-frame timers.
+    func syncAmbient() {
+        guard let rim, let island else { return }
+        let visible = island.expanded && island.panel.onDesktop && island.panel.occlusionState.contains(.visible)
+        let animate = visible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        rim.breathe(animate && island.store.appearance.breathes && island.media.controlPlaying == true, settle: animate)
+    }
+
     func updateTint(_ tint: NSColor?, animated: Bool) {
         rim?.updateTint(tint, animated: animated, strength: island?.store.appearance.saturation ?? 1)
     }
@@ -148,20 +167,72 @@ final class Surface: Canvas {
         return silhouette.path
     }
 
-    func apply(_ geometry: Geometry, open: Bool, animated: Bool, notice: IslandNotice? = nil) {
+    // The backing panel can be considerably larger than the glass during a fold.
+    func containsGlass(_ point: CGPoint) -> Bool {
+        bounds.contains(point) && currentOutline()?.contains(point) == true
+    }
+
+    // The panel stays fixed. Retarget from the visible outline and slot positions.
+    func setMenuClearance(_ clearing: Bool, geometry: Geometry, animated: Bool, fraction: CGFloat = 1) {
+        let amount: CGFloat = clearing ? (animated ? fraction : 1) : 0
+        let target = shape(geometry, open: false, clearing: clearing, fraction: amount)
+        let start = currentOutline()
+        let opacity = capsule.layer?.presentation()?.opacity ?? Float(capsule.alphaValue)
+        let slots = [capsule.cover.layer, capsule.levels.layer, capsule.completion.layer].compactMap { $0 }
+        let origins = slots.map { $0.presentation()?.position.x ?? $0.position.x }
+        let distance = abs(capsule.retraction - amount)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        silhouette.removeAnimation(forKey: "shape")
+        capsule.layer?.removeAnimation(forKey: "fade")
+        silhouette.path = target
+        transitionStart = nil
+        capsule.alphaValue = max(0, 1 - amount * 1.55)
+        capsule.retraction = amount
+        capsule.layoutSubtreeIfNeeded()
+        slots.forEach { $0.removeAnimation(forKey: "retreat") }
+        if animated, let start, start != target {
+            transitionStart = start
+            let change = IslandMotion.change("path", from: start, to: target)
+            change.duration = (0.065 + distance * (clearing ? 0.095 : 0.155)) * geometry.style.timing
+            change.timingFunction = IslandPreferences.pageCurve
+            silhouette.add(change, forKey: "shape")
+            let fade = IslandMotion.change("opacity", from: opacity, to: Float(capsule.alphaValue))
+            fade.duration = change.duration * (clearing ? 0.55 : 1)
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            capsule.layer?.add(fade, forKey: "fade")
+            for (slot, x) in zip(slots, origins) where !slot.isHidden && slot.position.x != x {
+                let shift = IslandMotion.change("position.x", from: x, to: slot.position.x)
+                shift.duration = change.duration
+                shift.timingFunction = change.timingFunction
+                slot.add(shift, forKey: "retreat")
+            }
+        }
+        CATransaction.commit()
+    }
+
+    func apply(_ geometry: Geometry, open: Bool, animated: Bool, notice: IslandNotice? = nil,
+               replay: Bool = true, fromMenu: Bool = false) {
         let showing = notice != nil
+        let tucked = fromMenu || (!open && !showing && island?.clearingMenuBar == true)
         let board = island?.dashboard?.layer
         let reversing = open && board?.animation(forKey: "fold") != nil
         let visible = animated && (!open || reversing) ? board?.presentation() : nil
         let contentOpacity = visible?.opacity ?? (open ? 0 : board?.opacity ?? 0)
         let offset = visible?.transform.m42 ?? (open ? -8 : 0)
         let oldOpacity = animated ? capsule.layer?.presentation()?.opacity ?? Float(capsule.alphaValue) : 0
+        if animated && !showing {
+            let width = currentOutline()?.boundingBoxOfPath.width ?? geometry.compact.width
+            foldMotion = FoldMotion(opening: open, width: width, geometry: geometry,
+                                    previous: foldMotion, now: CACurrentMediaTime())
+        } else { foldMotion = nil }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         capsule.side = geometry.notched ? (geometry.compact.width - geometry.cutout) / 2 : geometry.style.compactSide
+        capsule.retraction = tucked && !open ? 1 : 0
         capsule.frame = .init(x: (bounds.width-geometry.compact.width)/2, y: 0,
                               width: geometry.compact.width, height: geometry.compact.height)
-        capsule.alphaValue = open || (showing && !geometry.notched) ? 0 : 1
+        capsule.alphaValue = open || tucked || (showing && !geometry.notched) ? 0 : 1
         if capsule.alphaValue == 0 { capsule.cover.finishTransition() }
         if !open { island?.dashboard?.cover.finishTransition() }
         if let notice {
@@ -172,25 +243,25 @@ final class Surface: Canvas {
                 banner = view
             }
             banner?.frame = CGRect(x: 0, y: geometry.inset, width: bounds.width, height: 56)
-            banner?.display(notice, animated: animated)
-        } else { banner?.dismiss() }
+            banner?.display(notice, animated: animated, style: geometry.style, replay: replay)
+        } else { banner?.dismiss(animated: animated && !open, timing: geometry.style.timing) }
         island?.dashboard?.alphaValue = open ? 1 : 0
         layoutShell(geometry, open: open, showing: showing, animated: animated)
         if !open && (!animated || showing) { island?.dashboard?.isHidden = true }
-        moveCover(open: open, animated: animated && !showing && island?.dropping != true, style: geometry.style)
+        moveCover(open: open, motion: !tucked && island?.dropping != true ? foldMotion : nil)
         capsule.layer?.removeAnimation(forKey: "fade")
         board?.removeAnimation(forKey: "fade")
         board?.removeAnimation(forKey: "unfold")
         board?.removeAnimation(forKey: "fold")
-        if animated && !showing {
-            let duration = open ? geometry.style.openingDuration : geometry.style.closingDuration
+        if let foldMotion {
+            let duration = foldMotion.duration
             let ease = CAMediaTimingFunction(name: .easeInEaseOut)
             let fade = CAKeyframeAnimation(keyPath: "opacity")
             fade.values = open ? [oldOpacity, 0] : [oldOpacity, oldOpacity, 1]
             fade.keyTimes = open ? [0, 1] : [0, 0.45, 1]
             fade.duration = open ? duration * 0.40 : duration
             fade.timingFunctions = open ? [ease] : [.init(name: .linear), ease]
-            capsule.layer?.add(fade, forKey: "fade")
+            if !tucked { capsule.layer?.add(fade, forKey: "fade") }
             if open, let board {
                 // Give the mask a short head start. Move only the presentation
                 // layer so text, progress and drag targets retain their layout.
@@ -205,7 +276,7 @@ final class Surface: Canvas {
                     unfold.fromValue = offset
                     unfold.toValue = 0
                     unfold.duration = duration
-                    unfold.timingFunction = IslandPreferences.openingCurve
+                    unfold.timingFunction = foldMotion.curve
                     board.add(unfold, forKey: "unfold")
                 }
             } else if let board, island?.dashboard?.isHidden == false {
@@ -219,7 +290,7 @@ final class Surface: Canvas {
                 fold.fromValue = offset
                 fold.toValue = -8
                 fold.duration = duration * 0.72
-                fold.timingFunction = IslandPreferences.closingCurve
+                fold.timingFunction = foldMotion.curve
                 board.add(fold, forKey: "fold")
             }
         }
@@ -238,7 +309,8 @@ final class Surface: Canvas {
     private func layoutShell(_ geometry: Geometry, open: Bool, showing: Bool,
                              animated: Bool, retarget: Bool = false) {
         let start = animated ? currentOutline().map { Self.centered($0, in: bounds.width) } : nil
-        let target = shape(geometry, open: open, notice: showing)
+        let target = shape(geometry, open: open, notice: showing,
+                           clearing: !open && !showing && island?.clearingMenuBar == true)
         var resize: (height: CGFloat, motion: CABasicAnimation)?
         silhouette.frame = bounds
         silhouette.path = target
@@ -250,7 +322,11 @@ final class Surface: Canvas {
             change.fromValue = start
             change.toValue = target
             let now = CACurrentMediaTime()
-            if retarget && now >= expansionEnd {
+            if !retarget, let foldMotion {
+                change.duration = foldMotion.duration
+                change.timingFunction = foldMotion.curve
+                if open { expansionEnd = now + change.duration }
+            } else if retarget && now >= expansionEnd {
                 change.duration = geometry.style.pageDuration
                 change.timingFunction = IslandPreferences.pageCurve
             } else if open {
@@ -265,10 +341,16 @@ final class Surface: Canvas {
                 change.duration = showing ? 0.23 * geometry.style.timing : geometry.style.closingDuration
                 change.timingFunction = IslandPreferences.closingCurve
             }
+            // A stationary pointer can enter or leave as the outline moves.
+            if island?.quitHoverChanged != nil {
+                CATransaction.setCompletionBlock { [weak self] in self?.island?.refreshQuitHover() }
+            }
             silhouette.add(change, forKey: "shape")
             if retarget && abs(start.boundingBoxOfPath.width - geometry.full.width) < 0.5 {
                 resize = (start.boundingBoxOfPath.maxY, change)
             }
+        } else {
+            island?.refreshQuitHover()
         }
         if open || showing {
             if rim == nil {
@@ -281,9 +363,9 @@ final class Surface: Canvas {
             let glassBounds = open ? CGRect(origin: .zero, size: geometry.full) : bounds
             rim?.show(in: glassBounds, below: geometry.inset, path: target,
                       scale: window?.backingScaleFactor ?? 2, animated: animated,
-                      openingDuration: open ? geometry.style.openingDuration : nil, resize: resize)
+                      openingDuration: open ? foldMotion?.duration : nil, resize: resize)
         } else {
-            rim?.hide(duration: animated ? geometry.style.closingDuration : 0)
+            rim?.hide(duration: foldMotion?.duration ?? 0)
         }
     }
 }
@@ -312,14 +394,43 @@ final class Island: NSObject {
     }
     private var page: Page = .todos
     private var suggestedPage: Page?
+    private var recent: PageReturn?
     private var previousDropPage: Page?
     var levelsChanged: (() -> Void)?
+    var quitHoverChanged: (() -> Void)?
+    private(set) var quitHovered = false
+
+    func updateQuitHover(_ inside: Bool) {
+        guard !closed, inside != quitHovered else { return }
+        quitHovered = inside
+        quitHoverChanged?()
+    }
+
+    func containsGlass(at screenPoint: CGPoint) -> Bool {
+        let point = surface.convert(panel.convertPoint(fromScreen: screenPoint), from: nil)
+        return surface.containsGlass(point)
+    }
+
+    func canQuitFromHover(at point: CGPoint) -> Bool {
+        !closed && panel.onDesktop && panel.occlusionState.contains(.visible) &&
+            !panel.ignoresMouseEvents && containsGlass(at: point)
+    }
+
+    func refreshQuitHover() {
+        guard quitHoverChanged != nil else { return }
+        updateQuitHover(canQuitFromHover(at: NSEvent.mouseLocation))
+    }
     var canShowLevels: Bool {
-        !closed && !expanded && !surface.capsule.levels.isHidden &&
+        !closed && !expanded && !clearingMenuBar && !surface.capsule.levels.isHidden &&
             panel.onDesktop && panel.occlusionState.contains(.visible)
     }
     private(set) var menuActive = false
-    private var pendingHover: DispatchWorkItem?
+    static let menuHoverDelay: TimeInterval = 1.6
+    private(set) var pendingHover: DispatchWorkItem?
+    private var menuApproach: CGPoint?
+    private enum Clearance { case none, yielding, center }
+    private var clearance = Clearance.none
+    var clearingMenuBar: Bool { clearance != .none }
     private var pendingPlayerOpen: DispatchWorkItem?
     private var leaveTimer: Timer?
     private var keyboardOpening = false
@@ -331,6 +442,7 @@ final class Island: NSObject {
         expanded && !closed && !measuringExpansion && !dropping && !draggingOut &&
             panel.isVisible && motion
     }
+    var canDeferLyrics: Bool { expanded && !closed && !measuringExpansion && panel.onDesktop }
     private var dismissNotice: DispatchWorkItem?
     private var downloadExpiry: DispatchWorkItem?
     private var queuedDownloads = [URL]()
@@ -355,6 +467,7 @@ final class Island: NSObject {
         surface.island = self
         surface.capsule.cover.compactOwner = self
         surface.capsule.cover.timing = store.appearance.timing
+        surface.capsule.completionEffect = store.appearance.effect(for: .codex)
         panel.island = self
         panel.contentView = surface
         panel.setFrame(rect, display: false)
@@ -369,6 +482,8 @@ final class Island: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(visibilityChanged),
             name: NSWindow.didChangeOcclusionStateNotification, object: panel)
         NotificationCenter.default.addObserver(self, selector: #selector(chargeChanged), name: Store.chargeChanged, object: store)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshAmbient),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         chargeChanged()
         inboxChanged()
         updateCounts()
@@ -396,8 +511,16 @@ final class Island: NSObject {
     @objc private func inboxChanged() {
         surface.capsule.completion.count = inbox.count
         surface.capsule.completion.activity = inbox.activity
-        dashboard?.completion.count = inbox.count
-        dashboard?.completion.activity = inbox.activity
+        if let mark = dashboard?.completion {
+            let arriving = mark.count == 0 && inbox.count > 0
+            let working = mark.activity == .working
+            mark.count = inbox.count
+            mark.activity = inbox.activity
+            if arriving && canAnimatePage {
+                mark.showSunrise(afterOrbit: working, timing: geometry.style.timing,
+                                 effect: geometry.style.effect(for: .codex))
+            } else if mark.count == 0 { mark.cancelArrival() }
+        }
         mediaChanged()
         if expanded && dashboard?.page == .codex { dashboard?.loadChats() }
     }
@@ -414,17 +537,26 @@ final class Island: NSObject {
         store.bluetooth.setVisible(visible, for: self)
     }
 
+    @objc func refreshAmbient() {
+        surface.syncAmbient()
+        if !motion { surface.stopNoticeMotion() }
+    }
+
     @objc private func visibilityChanged() {
+        refreshQuitHover()
+        refreshAmbient()
         if dashboard?.page == .devices { syncDevices() }
         let visible = panel.onDesktop && panel.occlusionState.contains(.visible)
         if visible && expanded { dashboard?.lyric.sync() } else { dashboard?.lyric.stop() }
         if !visible {
+            endMenuClearance(animated: false)
+            surface.stopNoticeMotion()
             surface.stopCoverMotion()
             surface.capsule.cover.finishTransition()
             dashboard?.cover.finishTransition()
         }
         if dashboard?.page == .mirror && !mirrorWindowVisible(panel) { dismissMirror() }
-        surface.capsule.completion.visible = visible && !expanded
+        surface.capsule.completion.visible = visible && !expanded && !clearingMenuBar
         dashboard?.completion.visible = visible && expanded
         if !canShowLevels { surface.capsule.levels.show(0) }
         levelsChanged?()
@@ -432,13 +564,22 @@ final class Island: NSObject {
 
     @objc private func preferencesChanged() {
         guard !closed else { return }
-        let currentWidth = geometry.style.expanded
-        geometry.style = store.appearance
-        surface.capsule.cover.timing = store.appearance.timing
+        endMenuClearance(animated: false)
+        var next = store.appearance
+        if expanded { next.expanded = geometry.style.expanded }
+        if geometry.style.noticeEffects != next.noticeEffects {
+            surface.stopNoticeMotion()
+            geometry.style.noticeEffects = next.noticeEffects
+            surface.capsule.completionEffect = next.effect(for: .codex)
+            // Editing a preview should not resize or restart the live island.
+            if geometry.style == next { return }
+        }
+        geometry.style = next
+        surface.capsule.cover.timing = next.timing
         if expanded {
-            geometry.style.expanded = currentWidth
             dashboard?.configureToolbar()
             surface.updateTint(media.tint, animated: motion)
+            refreshAmbient()
             if !draggingOut && !dropping && geometry.full.width == dashboard?.bounds.width {
                 resizePanel()
             }
@@ -456,6 +597,11 @@ final class Island: NSObject {
     func tearDown() {
         guard !closed else { return }
         closed = true
+        endMenuClearance(animated: false)
+        quitHovered = false
+        quitHoverChanged?()
+        quitHoverChanged = nil
+        surface.stopNoticeMotion()
         surface.stopCoverMotion()
         dashboard?.endSearch(restoreFocus: false)
         syncDevices()
@@ -465,12 +611,13 @@ final class Island: NSObject {
         dashboard?.lyric.stop()
         if let line = dashboard?.lyric { store.lyrics.close(line) }
         dashboard?.progress.active = false
-        pendingHover?.cancel()
+        cancelHover()
         pendingPlayerOpen?.cancel()
         stopLeaveChecks()
         shrink?.cancel()
         dismissNotice?.cancel()
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         panel.orderOut(nil)
         panel.close()
     }
@@ -500,7 +647,7 @@ final class Island: NSObject {
 
     // Keep the top edge still. Grow the transparent window before revealing
     // new content, and trim it only once the visible bottom edge arrives.
-    private func resizePanel(opening: Bool = false) {
+    private func resizePanel(opening: Bool = false, fromMenu: Bool = false) {
         layoutRevision &+= 1
         let revision = layoutRevision
         let target = geometry.rect(true)
@@ -522,7 +669,7 @@ final class Island: NSObject {
             frame.size.height = panel.frame.height
         }
         if panel.frame != frame { panel.setFrame(frame, display: false) }
-        if opening { surface.apply(geometry, open: true, animated: animate) }
+        if opening { surface.apply(geometry, open: true, animated: animate, fromMenu: fromMenu) }
         else { surface.resizeExpanded(geometry, motion: animate) }
         CATransaction.commit()
     }
@@ -538,8 +685,7 @@ final class Island: NSObject {
 
     func beginCoverPress() {
         // A quick press on the small cover must win against the hover timer.
-        pendingHover?.cancel()
-        pendingHover = nil
+        cancelHover()
         pendingPlayerOpen?.cancel()
         pendingPlayerOpen = nil
     }
@@ -571,13 +717,114 @@ final class Island: NSObject {
         return true
     }
 
+    // Keep one reference point outside the island, only while in the bar.
+    // Accumulate small movements so slow and fast horizontal passes agree.
+    private func approachingAlongBar(_ point: CGPoint, region: Geometry.MenuRegion) -> Bool {
+        guard let start = menuApproach else {
+            if region == .nearby { menuApproach = point }
+            return false
+        }
+        if region == .nearby && abs(point.x - geometry.centerX) > abs(start.x - geometry.centerX) {
+            menuApproach = point
+            return false
+        }
+        let dx = abs(point.x - start.x), dy = abs(point.y - start.y)
+        if dx >= 16 && dx >= 2 * dy { return true }
+        // A diagonal arrival is now inside. Adjusting the pointer over
+        // the cover or the camera should not turn it into a crossing.
+        if region == .center || (region == .side && dy > dx / 2) { menuApproach = nil }
+        return false
+    }
+
+    // No frame changes or WindowServer queries for movement far from Nook.
+    @discardableResult
+    func trackMenuPointer(at point: CGPoint, option: Bool, buttons: Int) -> Bool {
+        guard !closed, !expanded, geometry.notched, geometry.style.avoidsMenuBar else { return false }
+        let region = geometry.menuRegion(at: point, clearing: clearingMenuBar)
+        if region == .outside || buttons != 0 || (option && abs(point.x - geometry.centerX) <= geometry.compact.width / 2) {
+            endMenuClearance(animated: motion)
+            return false
+        }
+        if region == .distant {
+            if clearingMenuBar { endMenuClearance(animated: motion) }
+            if menuApproach == nil || abs(point.x - geometry.centerX) > geometry.compact.width / 2 + 56 {
+                menuApproach = point
+            }
+            return false
+        }
+        if !clearingMenuBar {
+            guard approachingAlongBar(point, region: region),
+                  !draggingOut, !dropping, !menuActive, dismissNotice == nil, !surface.hasDownload,
+                  !panel.ignoresMouseEvents, panel.onDesktop, panel.frame == geometry.rect(false)
+            else { return false }
+            // Fast movement can skip both wings and land in the center.
+            yieldToMenuBar(overCenter: region == .center)
+        }
+        let fraction = region == .nearby ? geometry.menuRetraction(at: point) : 1
+        if surface.capsule.retraction != fraction && (motion || surface.capsule.retraction != 1) {
+            surface.setMenuClearance(true, geometry: geometry, animated: motion, fraction: fraction)
+        }
+        if region == .center {
+            // Start once on entry. Moving inside the visible island keeps
+            // the same deadline. Returning to either menu item cancels it.
+            if clearance == .yielding {
+                clearance = .center
+                panel.ignoresMouseEvents = false
+                beginHover(at: point)
+            }
+            return false
+        }
+        if clearance != .yielding { yieldToMenuBar() }
+        return true
+    }
+
+    private func yieldToMenuBar(overCenter: Bool = false) {
+        cancelHover()
+        updateQuitHover(false)
+        clearance = .yielding
+        panel.ignoresMouseEvents = !overCenter
+        surface.capsule.completion.visible = false
+        levelsChanged?()
+    }
+
+    func endMenuClearance(animated: Bool) {
+        menuApproach = nil
+        guard clearingMenuBar else { return }
+        cancelHover()
+        clearance = .none
+        panel.ignoresMouseEvents = false
+        guard !expanded else { return }
+        updateQuitHover(false)
+        surface.setMenuClearance(false, geometry: geometry, animated: animated)
+        surface.capsule.completion.visible = !closed && panel.onDesktop && panel.occlusionState.contains(.visible)
+        if !closed { levelsChanged?() }
+    }
+
     func entered() {
+        let point = NSEvent.mouseLocation
+        if trackMenuPointer(at: point, option: NSEvent.modifierFlags.contains(.option),
+                            buttons: NSEvent.pressedMouseButtons) { return }
+        if clearance == .center && pendingHover != nil { return }
+        beginHover(at: point)
+    }
+
+    private func cancelHover() {
+        pendingHover?.cancel()
+        pendingHover = nil
+    }
+
+    private func beginHover(at point: CGPoint) {
+        refreshQuitHover()
         keyboardOpening = false
         dashboard?.holdingResult = false
-        pendingHover?.cancel()
+        cancelHover()
         if expanded { checkLeave(); return }
         guard !closed, panel.onDesktop, !surface.hasDownload, !draggingOut else { return }
-        let intent = HoverIntent(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime)
+        let intent = HoverIntent(at: point, time: ProcessInfo.processInfo.systemUptime)
+        if clearance == .center {
+            sampleHover(intent, after: Self.menuHoverDelay)
+            return
+        }
         let delay = surface.hasMeeting ? 0.45 : (store.smartHover ? 0.055 : 0.09)
         sampleHover(intent, after: delay)
     }
@@ -588,6 +835,17 @@ final class Island: NSObject {
                   !self.surface.hasDownload, !self.surface.aimingAtMeeting,
                   (self.previewingScreenshot || self.previewingAgenda) ? self.panel.frame.contains(NSEvent.mouseLocation) : self.containsPointer(false)
             else { return }
+            let previous = self.clearance
+            guard !self.trackMenuPointer(at: NSEvent.mouseLocation, option: NSEvent.modifierFlags.contains(.option),
+                                         buttons: NSEvent.pressedMouseButtons), previous == self.clearance,
+                  self.pendingHover != nil else { return }
+            if self.clearance == .center {
+                guard !self.dropping, !self.menuActive else { return }
+                self.open()
+                return
+            }
+            if self.geometry.menuRegion(at: NSEvent.mouseLocation) == .side,
+               NSEvent.modifierFlags.contains(.option) { return }
             var next = intent
             if self.store.smartHover && !next.ready(at: NSEvent.mouseLocation, time: ProcessInfo.processInfo.systemUptime) {
                 self.sampleHover(next, after: 0.055)
@@ -600,10 +858,10 @@ final class Island: NSObject {
     }
 
     func exited() {
+        updateQuitHover(false)
         keyboardOpening = false
         dashboard?.holdingResult = false
-        pendingHover?.cancel()
-        pendingHover = nil
+        cancelHover()
         checkLeave()
     }
 
@@ -634,6 +892,7 @@ final class Island: NSObject {
     }
 
     private func checkPointer() {
+        refreshQuitHover()
         guard expanded, !closed, !pinned else { stopLeaveChecks(); return }
         if containsPointer(true) {
             keyboardOpening = false
@@ -651,16 +910,17 @@ final class Island: NSObject {
                editor.hasMarkedText() || NSEvent.pressedMouseButtons & 1 != 0 ||
                ProcessInfo.processInfo.systemUptime - lastKeystroke < 1.25 { return }
         }
-        collapse()
+        collapse(remembering: true)
     }
 
     func open(_ target: Page? = nil) {
         guard !closed else { return }
-        pendingHover?.cancel()
+        cancelHover()
         shrink?.cancel()
         let incoming = downloadExpiry == nil ? [] : (surface.download?.urls ?? [])
         dismissNotice?.cancel()
         dismissNotice = nil
+        var returning: PageReturn?
         if !expanded {
             // Explicit commands and drafts take precedence. A suggestion never
             // changes an open panel or replaces the user's normal starting page.
@@ -668,9 +928,14 @@ final class Island: NSObject {
             if let target {
                 page = target
                 suggestedPage = nil
+            } else if let recent, !resumingDraft, incoming.isEmpty, !previewingScreenshot, !previewingAgenda,
+                      recent.available(at: ProcessInfo.processInfo.systemUptime, store: store) {
+                returning = recent
+                suggestedPage = recent.page
             } else if !resumingDraft {
                 suggestedPage = store.scenes.next(store: store, inbox: inbox, agendaBanner: previewingAgenda)
             }
+            recent = nil
         }
         previewingScreenshot = false
         previewingAgenda = false
@@ -681,8 +946,10 @@ final class Island: NSObject {
         }
         // Collect synchronous layout passes (including cached lyrics) before
         // changing the window or touching the compact silhouette.
+        let fromMenu = clearingMenuBar
         measuringExpansion = true
         expanded = true
+        endMenuClearance(animated: false)
         visibilityChanged()
         if target == nil, suggestedPage == nil, dashboard?.entry.stringValue.isEmpty != false,
            let tab = ToolbarItem.allCases.first(where: { $0.page == page }), store.appearance.hidden.contains(tab) {
@@ -704,11 +971,13 @@ final class Island: NSObject {
         dashboard?.completion.refreshMotion()
         dashboard?.resumePlayback()
         dashboard?.show(opening, dropping: dropping, automatic: suggestedPage != nil)
+        if let returning { dashboard?.restorePosition(returning) }
         focusTick()
         measuringExpansion = false
-        resizePanel(opening: true)
+        resizePanel(opening: true, fromMenu: fromMenu)
+        refreshAmbient()
         if panel.onDesktop && containsPointer(true) { checkLeave() }
-        if !incoming.isEmpty { present(.download(incoming)) }
+        if !incoming.isEmpty { presentFiles(incoming, replay: false) }
         if panel.isVisible { media.refresh() }
     }
 
@@ -720,8 +989,9 @@ final class Island: NSObject {
         return board.page.isLocalList || board.page == .codex || board.page == .agenda
     }
 
-    func collapse(animated: Bool = true) {
+    func collapse(animated: Bool = true, remembering: Bool = false) {
         guard expanded else { return }
+        recent = remembering && !draggingOut && !dropping ? dashboard?.returnPoint() : nil
         let incoming = downloadExpiry == nil ? [] : (dashboard?.download.urls ?? [])
         hideDownload()
         expanded = false
@@ -751,10 +1021,21 @@ final class Island: NSObject {
             dashboard.endFocus()
         }
         if !incoming.isEmpty && panel.onDesktop {
-            present(.download(incoming))
+            presentFiles(incoming, replay: false)
         } else {
             compact(animated: glide)
         }
+    }
+
+    private func presentFiles(_ urls: [URL], replay: Bool = true) {
+        let parked = store.files.contains { $0.automatic && urls.contains($0.url) }
+        present(.download(urls, staged: parked), replay: replay)
+    }
+
+    var canPresentHealth: Bool {
+        guard panel.onDesktop, !closed, !menuActive, !dropping, !draggingOut,
+              !surface.hasDownload, dismissNotice == nil else { return false }
+        return !expanded || (dashboard?.progress.isScrubbing != true && dashboard?.showingNotice != true)
     }
 
     func offerDownloads(_ files: [URL]) {
@@ -776,7 +1057,7 @@ final class Island: NSObject {
         }
         queuedDownloads.removeAll()
         let existing = (current?.urls ?? []).filter { seen.insert($0).inserted }
-        present(.download(Array((existing + batch).suffix(128))))
+        presentFiles(Array((existing + batch).suffix(128)))
     }
 
     private func expireDownload(after delay: Double) {
@@ -799,7 +1080,7 @@ final class Island: NSObject {
         downloadExpiry = nil
         dashboard?.hideDownload()
         if surface.hasDownload && !expanded && !closed {
-            compact(animated: motion && panel.onDesktop)
+            compact(animated: motion && panel.onDesktop && store.appearance.effect(for: .download) != .still)
         }
     }
 
@@ -817,7 +1098,7 @@ final class Island: NSObject {
         return files
     }
 
-    func present(_ notice: IslandNotice) {
+    func present(_ notice: IslandNotice, replay: Bool = true) {
         guard !closed, panel.onDesktop else { return }
         if draggingOut && (surface.hasDownload || dashboard?.download.isHidden == false) { return }
         let priority = notice.category.map(store.appearance.priority) ?? 2
@@ -837,17 +1118,21 @@ final class Island: NSObject {
         if !files.isEmpty { expireDownload(after: 7) }
         if expanded {
             if dashboard?.progress.isScrubbing == false {
-                dashboard?.notice(files.isEmpty ? notice.summary : notice.title, meeting: notice.meeting, files: files)
+                dashboard?.notice(files.isEmpty ? notice.summary : notice.title, meeting: notice.meeting,
+                                  files: files, event: notice, replay: replay)
             }
             return
         }
         if case .agenda = notice { previewingAgenda = true } else { previewingAgenda = false }
+        endMenuClearance(animated: false)
         shrink?.cancel()
         dismissNotice?.cancel()
         panel.setFrame(geometry.noticeRect, display: false)
-        surface.apply(geometry, open: false, animated: motion, notice: notice)
+        let category = notice.category
+        let animate = motion && store.appearance.effect(for: category) != .still
+        surface.apply(geometry, open: false, animated: animate, notice: notice, replay: replay)
         if !files.isEmpty {
-            pendingHover?.cancel()
+            cancelHover()
             dismissNotice = nil
             return
         }
@@ -856,7 +1141,8 @@ final class Island: NSObject {
             self.dismissNotice = nil
             self.previewingScreenshot = false
             self.previewingAgenda = false
-            self.compact(animated: self.motion && self.panel.onDesktop)
+            self.compact(animated: self.motion && self.panel.onDesktop &&
+                         self.store.appearance.effect(for: category) != .still)
         }
         dismissNotice = dismiss
         let duration: TimeInterval = notice.meeting != nil ? 10 : (previewingScreenshot ? 2 : 3)
@@ -864,15 +1150,25 @@ final class Island: NSObject {
     }
 
     private func compact(animated animate: Bool) {
+        if !panel.ignoresMouseEvents, geometry.menuRegion(at: NSEvent.mouseLocation) == .side,
+           panel.onDesktop, !NSEvent.modifierFlags.contains(.option), NSEvent.pressedMouseButtons == 0,
+           !draggingOut, !dropping, !menuActive {
+            yieldToMenuBar()
+        }
         if animate { surface.apply(geometry, open: false, animated: true) }
         let job = DispatchWorkItem { [weak self] in
             guard let self, !self.expanded, !self.closed else { return }
             self.panel.setFrame(self.geometry.rect(false), display: false)
             self.surface.apply(self.geometry, open: false, animated: false)
+            let point = NSEvent.mouseLocation
             if self.containsPointer(false) { self.entered() }
+            else {
+                self.trackMenuPointer(at: point, option: NSEvent.modifierFlags.contains(.option),
+                                      buttons: NSEvent.pressedMouseButtons)
+            }
         }
         shrink = job
-        if animate { DispatchQueue.main.asyncAfter(deadline: .now()+geometry.style.closingDuration + 0.01, execute: job) }
+        if animate { DispatchQueue.main.asyncAfter(deadline: .now() + (surface.foldMotion?.duration ?? geometry.style.closingDuration) + 0.01, execute: job) }
         else { job.perform() }
     }
 
@@ -893,6 +1189,7 @@ final class Island: NSObject {
         // A cancelled drag restores the old page and never consumes a hint.
         // Keep a live editor or camera session intact while accepting the file.
         if protectDropEditor { return }
+        if expanded { dashboard?.rememberDragOrigin() }
         previousDropPage = expanded ? dashboard?.page : page
         open(.shelf)
         dashboard?.empty.suggestion = kind
@@ -927,12 +1224,17 @@ final class Island: NSObject {
         } else if !urls.isEmpty && !send {
             let oldCount = store.files.count
             store.park(urls)
+            if previous != nil, let windowPoint, let first = urls.first(where: { $0.isFileURL }),
+               store.files.first?.url == first.standardizedFileURL {
+                dashboard?.landed(at: windowPoint, countChanged: store.files.count != oldCount)
+            }
             if oldCount + urls.count > ShelfLogic.maxItems {
                 dashboard?.notice("最多暂存 \(ShelfLogic.maxItems) 项")
             }
         } else if let previous, dashboard?.page == .shelf {
             dashboard?.show(previous)
         }
+        dashboard?.finishDrag(restoring: previous != nil && (urls.isEmpty || send))
         if send {
             // Let AppKit finish its drag session before presenting the native picker.
             DispatchQueue.main.async { [weak self] in
@@ -944,6 +1246,7 @@ final class Island: NSObject {
     }
 
     func revealShelf() {
+        recent = nil
         page = .shelf
         if expanded && dashboard?.typing != true { dashboard?.show(.shelf) }
     }

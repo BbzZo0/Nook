@@ -223,6 +223,7 @@ final class LyricLine: Canvas {
     override init(frame: NSRect) {
         super.init(frame: frame)
         text.alignment = .center
+        text.allowsExpansionToolTips = false
         text.wantsLayer = true
         addSubview(text)
         isHidden = true
@@ -291,6 +292,7 @@ final class LyricLine: Canvas {
         if second != nil && translation == nil {
             let field = label("", 11.5, .quietInk, .regular)
             field.alignment = .center
+            field.allowsExpansionToolTips = false
             field.wantsLayer = true
             addSubview(field)
             translation = field
@@ -300,7 +302,6 @@ final class LyricLine: Canvas {
         translation?.stringValue = second ?? ""
         translation?.isHidden = second == nil
         needsLayout = true
-        toolTip = line.isEmpty ? nil : line + (second.map { "\n" + $0 } ?? "")
         if animate {
             let enter = IslandMotion.group([
                 IslandMotion.change("opacity", from: 0, to: 1),
@@ -333,7 +334,8 @@ final class LyricLine: Canvas {
         guard let owner, owner.island?.expanded == true, !owner.isHidden else { stop(); return }
         let track = owner.media.track
         let library = owner.store.lyrics
-        if song?.title != track.title || song?.subtitle != track.subtitle {
+        let changed = song?.title != track.title || song?.subtitle != track.subtitle
+        if changed {
             showingCue = false
             clearLineMotion()
             song = track
@@ -349,7 +351,16 @@ final class LyricLine: Canvas {
         let show = key != nil && (hasSheet || (automatic && library.status != nil))
         let two = library.bilingual && sheet?.isBilingual == true
         let height: CGFloat = two ? 46 : 26
-        if isHidden == show || preferredHeight != height {
+        let resize = isHidden == show || preferredHeight != height
+        if resize, (show || !isHidden), owner.deferLyricResize() {
+            if changed || !show {
+                stopTimer()
+                render("", translation: nil, active: false, animated: false)
+            }
+            return
+        }
+        owner.cancelLyricResize()
+        if resize {
             isHidden = !show
             preferredHeight = height
             owner.fitLyrics()

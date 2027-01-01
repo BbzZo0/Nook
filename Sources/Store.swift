@@ -13,11 +13,34 @@ struct Todo: Identifiable, Codable, Equatable {
 struct ShelfItem: Identifiable, Equatable {
     let id = UUID()
     var url: URL
+    var automatic = false
     var name: String { url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent }
 }
 
 enum ShelfLogic {
     static let maxItems = 128
+    static let automaticLimit = 12
+
+    static func collecting(_ urls: [URL], into items: [ShelfItem]) -> [ShelfItem] {
+        let capacity = min(automaticLimit, maxItems - items.lazy.filter { !$0.automatic }.count)
+        guard capacity > 0 else { return items }
+        var seen = Set(items.map { $0.url.path })
+        var added = [ShelfItem]()
+        for raw in urls where raw.isFileURL {
+            let url = raw.standardizedFileURL
+            guard seen.insert(url.path).inserted else { continue }
+            added.append(ShelfItem(url: url, automatic: true))
+            if added.count == capacity { break }
+        }
+        guard !added.isEmpty else { return items }
+        var slots = capacity - added.count
+        return added + items.filter { item in
+            guard item.automatic else { return true }
+            guard slots > 0 else { return false }
+            slots -= 1
+            return true
+        }
+    }
     static func adding(_ urls: [URL], to items: [ShelfItem]) -> [ShelfItem] {
         var seen = Set<String>()
         var result = [ShelfItem]()
@@ -25,10 +48,15 @@ enum ShelfLogic {
         for raw in urls where raw.isFileURL {
             let url = raw.standardizedFileURL
             guard seen.insert(url.path).inserted else { continue }
-            result.append(existing[url.path] ?? ShelfItem(url: url))
+            var item = existing[url.path] ?? ShelfItem(url: url)
+            item.automatic = false
+            result.append(item)
             if result.count == maxItems { break }
         }
         result += items.filter { !seen.contains($0.url.path) }
+        while result.count > maxItems, let oldest = result.lastIndex(where: \.automatic) {
+            result.remove(at: oldest)
+        }
         return Array(result.prefix(maxItems))
     }
 }
@@ -37,6 +65,18 @@ final class Store: NSObject {
     let focus: FocusClock
     let clipboard: ClipboardHistory
     let windows = ShelfWindows()
+    var incomingChanged: (() -> Void)?
+    var incoming: IncomingFolder {
+        didSet {
+            guard incoming != oldValue else { return }
+            incoming.save(to: preferences)
+            if !incoming.enabled || incoming.url != oldValue.url {
+                files.removeAll(where: \.automatic)
+            }
+            incomingChanged?()
+            announce()
+        }
+    }
     let airDrop = AirDrop()
     let agenda: Agenda
     let bluetooth: BluetoothDevices
@@ -107,6 +147,7 @@ final class Store: NSObject {
         smartScenes = defaults?.bool(forKey: "disableSmartScenes") != true
         self.agenda = agenda ?? Agenda(defaults: defaults)
         preferences = defaults
+        incoming = IncomingFolder(defaults: defaults)
         appearance = IslandPreferences.read(defaults)
         smartHover = defaults?.bool(forKey: "disableSmartHover") != true
         swipeTabs = defaults?.bool(forKey: "disableTabSwipe") != true
@@ -256,6 +297,24 @@ final class Store: NSObject {
             }
             return seen.insert(item.url.path).inserted ? item : nil
         }
+    }
+
+    func collect(_ urls: [URL]) {
+        guard incoming.enabled else { return }
+        let next = ShelfLogic.collecting(urls, into: files)
+        if files != next { files = next; announce() }
+    }
+
+    func forgetMissing(_ url: URL) {
+        if let item = files.first(where: { $0.automatic && $0.url.path == url.path }) {
+            removeFile(item.id)
+        }
+    }
+
+    func transferredAutomatic(_ urls: [URL]) {
+        let paths = Set(urls.map(\.path))
+        let ids = files.filter { $0.automatic && paths.contains($0.url.path) }.map(\.id)
+        finishTransfer(Set(ids), accepted: true)
     }
 
     func park(_ urls: [URL], reveal: Bool = true) {

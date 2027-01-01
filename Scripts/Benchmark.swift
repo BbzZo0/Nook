@@ -17,7 +17,12 @@ struct Benchmark {
         try JSONEncoder().encode(tasks).write(to: file)
         let store = Store(file: file)
         let media = Media()
-        let island = Island(geometry: Geometry(NSScreen.screens.last!), store: store, media: media,
+        // --interactions exercises the active animation paths in a non-key
+        // panel outside the desktop. The timings are not display frame rates.
+        let interactions = CommandLine.arguments.contains("--interactions")
+        let geometry = interactions ? Geometry(screen: CGRect(x: -27000, y: -24000, width: 1512, height: 982),
+                                                menu: 33, safe: 32, left: 665, right: 665) : Geometry(NSScreen.screens.last!)
+        let island = Island(geometry: geometry, store: store, media: media,
                             inbox: CodexInbox(home: root))
         defer { island.tearDown() }
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 120, pixelsHigh: 80,
@@ -35,6 +40,11 @@ struct Benchmark {
         store.park((0..<48).map { root.appendingPathComponent("样本-\($0).pdf") })
         precondition(store.clipboard.screenshots.count == 20 && store.clipboard.items.count == 20)
         precondition(store.tasks.count == 48 && store.files.count == 48)
+        if interactions {
+            island.panel.ignoresMouseEvents = true
+            precondition(!NSScreen.screens.contains { $0.frame.intersects(island.panel.frame) })
+            island.display()
+        }
         island.open(.todos)
         let board = island.dashboard!
         island.togglePin()
@@ -46,6 +56,49 @@ struct Benchmark {
             CATransaction.flush()
         }
         layout()
+        if interactions {
+            func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.50)) }
+            settle()
+            print("initial", footprint(), "MiB")
+            let pages: [Page] = [.shelf, .screenshots, .clipboard, .todos]
+            measure("switch", count: 640) { i in
+                board.show(pages[i % 4])
+                layout()
+            }
+            settle()
+            measure("todos-shelf", count: 400) { i in
+                board.show(i.isMultiple(of: 2) ? .shelf : .todos)
+                layout()
+            }
+            settle()
+            board.show(.shelf)
+            settle()
+            measure("same-tab", count: 400) { _ in
+                board.tabs.onSelect?(.shelf)
+                layout()
+            }
+            board.show(.todos)
+            media.receive(.init(title: "Test long music title · 经过很长的标题测试文字 · Mix 2026 · Test",
+                                artist: "Test", playing: false))
+            settle()
+            let event = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: island.panel.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+            measure("brush-title", count: 500) { _ in
+                board.track.mouseEntered(with: event)
+                board.track.mouseExited(with: event)
+                layout()
+            }
+            settle()
+            measure("drop", count: 160) { _ in
+                island.beginDrop(.pdf)
+                layout()
+                island.finishDrop([])
+                layout()
+            }
+            settle()
+            print("settled", footprint(), "MiB")
+            return
+        }
         island.collapse(animated: false)
         measure("toggle", count: 400) { _ in
             island.open(.todos)

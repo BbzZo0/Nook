@@ -7,11 +7,16 @@ struct Geometry: Equatable {
     let centerX: CGFloat
     let cutout: CGFloat
     let bar: CGFloat
+    let inset: CGFloat
     var bodyHeight: CGFloat = 180
     var style = IslandPreferences()
 
     init(screen: CGRect, menu: CGFloat, safe: CGFloat, left: CGFloat?, right: CGFloat?) {
         self.screen = screen
+        // macOS reports the camera safe area separately from the menu bar.
+        // A hidden menu bar or a Space transition can temporarily report zero.
+        inset = max(0, safe)
+        bar = (18...64).contains(menu) ? menu : (safe > 0 ? safe : 28)
         if safe > 0 {
             // The auxiliary areas can end on half points on Retina displays.
             if let left, let right, left > 0, right > 0, left + right < screen.width {
@@ -23,11 +28,9 @@ struct Geometry: Equatable {
                 cutout = 256
                 centerX = screen.midX
             }
-            bar = safe
         } else {
             centerX = screen.midX
             cutout = 0
-            bar = (22...50).contains(menu) ? menu : 28
         }
     }
 
@@ -38,7 +41,6 @@ struct Geometry: Equatable {
     }
 
     var notched: Bool { cutout > 0 }
-    var inset: CGFloat { notched ? bar : 0 }
     // NSWindow snaps its origin to whole points. Round the left edge outward
     // and mirror it about the camera axis so both edges land on whole points.
     private func centeredWidth(_ minimum: CGFloat) -> CGFloat {
@@ -46,8 +48,34 @@ struct Geometry: Equatable {
     }
 
     var compact: CGSize {
-        CGSize(width: centeredWidth(style.compactWidth(cutout: cutout)),
-               height: notched ? bar + 3 : min(34, max(26, bar)))
+        CGSize(width: centeredWidth(style.compactWidth(cutout: cutout)), height: bar)
+    }
+
+    enum MenuRegion { case outside, distant, nearby, side, center }
+
+    // Quantize the short approach so trackpad noise doesn't rebuild paths.
+    func menuRetraction(at point: CGPoint) -> CGFloat {
+        let gap = abs(point.x - centerX) - compact.width / 2
+        let t = min(1, max(0, (36 - gap) / 32))
+        return (t * t * (3 - 2 * t) * 16).rounded() / 16
+    }
+
+    func menuRegion(at point: CGPoint, clearing: Bool = false) -> MenuRegion {
+        let depth = screen.maxY - point.y
+        let distance = abs(point.x - centerX)
+        // A small exit margin keeps the sides from oscillating at a boundary.
+        guard depth >= 0, depth <= bar + (clearing ? 6 : 0),
+              point.x >= screen.minX, point.x < screen.maxX else { return .outside }
+        guard notched && style.avoidsMenuBar else {
+            return distance <= compact.width / 2 && depth <= bar ? .center : .outside
+        }
+        // Allow a little lead-in before the first covered menu item. Keep
+        // the slots out of the way longer on exit to avoid edge flicker.
+        let gap = distance - compact.width / 2
+        if gap > (clearing ? 56 : 36) { return .distant }
+        if gap > 0 { return .nearby }
+        if distance >= cutout / 2 - (clearing ? 2 : 0) { return .side }
+        return depth <= bar ? .center : .outside
     }
     var bottomRadius: CGFloat { style.radius }
 
@@ -98,11 +126,21 @@ final class IslandPanel: NSPanel {
 
     var onDesktop: Bool { isVisible && isOnActiveSpace }
 
+    override func orderOut(_ sender: Any?) {
+        super.orderOut(sender)
+        // Click-through panels can disappear without a mouseExited or a
+        // visibility change. Never carry that input state to the next show.
+        island?.endMenuClearance(animated: false)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, firstResponder is NSTextView { island?.textKeyPressed() }
         // AppKit may finish an entire text-selection drag inside sendEvent.
         defer {
-            if event.type == .leftMouseDown || event.type == .leftMouseUp { island?.checkLeave() }
+            if event.type == .leftMouseDown || event.type == .leftMouseUp {
+                island?.refreshQuitHover()
+                island?.checkLeave()
+            }
         }
         if event.type == .scrollWheel, let island, island.expanded, let board = island.dashboard {
             let point = board.convert(event.locationInWindow, from: nil)

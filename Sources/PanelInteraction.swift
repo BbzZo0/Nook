@@ -1,6 +1,36 @@
 import AppKit
 import QuartzCore
 
+/// One passive pair for all displays. AppKit routes movement to either the
+/// local or the global monitor, including when the island is click-through.
+final class MenuBarPointer {
+    private var local: Any?
+    private var global: Any?
+    private let moved: (CGPoint, Bool, Int) -> Void
+
+    init(moved: @escaping (CGPoint, Bool, Int) -> Void) { self.moved = moved }
+    deinit { stop() }
+
+    func start() {
+        guard local == nil && global == nil else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseUp]
+        let observe: (NSEvent) -> Void = { [weak self] event in
+            self?.moved(NSEvent.mouseLocation, event.modifierFlags.contains(.option),
+                        event.type == .leftMouseDragged ? 1 : 0)
+        }
+        global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: observe)
+        local = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            observe(event)
+            return event
+        }
+    }
+
+    func stop() {
+        if let local { NSEvent.removeMonitor(local); self.local = nil }
+        if let global { NSEvent.removeMonitor(global); self.global = nil }
+    }
+}
+
 /// A horizontal trackpad gesture belongs to the header it started in. One
 /// gesture can change the tab at most once, even when the panel changes size.
 struct TabSwipe {
@@ -36,6 +66,7 @@ struct TabSwipe {
 final class HoverTitle: NSTextField {
     private var area: NSTrackingArea?
     private var fullLine: NSTextField?
+    private var pendingReveal: DispatchWorkItem?
     var revealing: Bool { fullLine != nil }
 
     override func updateTrackingAreas() {
@@ -48,7 +79,17 @@ final class HoverTitle: NSTextField {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        reveal(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        // Leave the ordinary truncated title intact during a quick pass.
+        // Delay allocating the second text view until the reading pause ends.
+        guard pendingReveal == nil, !revealing, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let job = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingReveal = nil
+            guard self.window?.isVisible == true else { return }
+            self.reveal(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        }
+        pendingReveal = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: job)
     }
     override func mouseExited(with event: NSEvent) { stopReveal() }
     override func viewDidHide() {
@@ -82,8 +123,8 @@ final class HoverTitle: NSTextField {
         let scroll = CAKeyframeAnimation(keyPath: "transform.translation.x")
         scroll.values = [0, 0, -distance, -distance, 0]
         let move = max(0.85, Double(distance) / 38)
-        let total = 0.36 + move + 1.1 + min(1.7, move)
-        scroll.keyTimes = [0, 0.36 / total, (0.36 + move) / total, (1.46 + move) / total, 1].map(NSNumber.init(value:))
+        let total = 0.06 + move + 1.1 + min(1.7, move)
+        scroll.keyTimes = [0, 0.06 / total, (0.06 + move) / total, (1.16 + move) / total, 1].map(NSNumber.init(value:))
         scroll.duration = total
         scroll.timingFunctions = [.linear, .easeInEaseOut, .linear, .easeInEaseOut].map { CAMediaTimingFunction(name: $0) }
         let edge = CAGradientLayer()
@@ -118,6 +159,8 @@ final class HoverTitle: NSTextField {
     }
 
     func stopReveal() {
+        pendingReveal?.cancel()
+        pendingReveal = nil
         guard let line = fullLine else { return }
         layer?.mask?.removeAnimation(forKey: "edge")
         layer?.mask = nil

@@ -10,13 +10,16 @@ final class DownloadWatch {
 
     private let folder: URL
     private var stream: FSEventStreamRef?
+    private let includeLocal: Bool
+    var onMissing: ((URL) -> Void)?
     private var batch: DownloadBatch?
     private let delay: TimeInterval
     var onReady: (([URL]) -> Void)?
     var onDenied: (() -> Void)?
 
     init(folder: URL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0],
-         delay: TimeInterval = 0.7) {
+         delay: TimeInterval = 0.7, includeLocal: Bool = false) {
+        self.includeLocal = includeLocal
         self.folder = folder.standardizedFileURL.resolvingSymlinksInPath()
         self.delay = delay
     }
@@ -34,16 +37,22 @@ final class DownloadWatch {
             FSEventStreamCreate(nil, { _, info, count, paths, flags, _ in
                 guard let info, let batch = Unmanaged<Context>.fromOpaque(info).takeUnretainedValue().owner?.batch else { return }
                 let records = unsafeBitCast(paths, to: NSArray.self)
+                var touched = Set<Substring>()
                 for i in 0..<count {
                     guard let record = records[i] as? [String: Any], let path = record["path"] as? String else { continue }
-                    batch.event(path: path, flags: flags[i], fileID: (record["fileID"] as? NSNumber)?.uint64Value)
+                    batch.event(path: path, flags: flags[i], fileID: (record["fileID"] as? NSNumber)?.uint64Value,
+                                touched: &touched)
                 }
             }, &context, [folder.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
                0.18, FSEventStreamCreateFlags(options))
         }
         guard let source else { return false }
         stream = source
-        let collector = DownloadBatch(folder: folder, delay: delay)
+        let collector = DownloadBatch(folder: folder, delay: delay, includeLocal: includeLocal)
+        collector.missing = { [weak self, weak collector] url in
+            guard let self, let collector, self.batch === collector else { return }
+            self.onMissing?(url)
+        }
         collector.deliver = { [weak self, weak collector] urls in
             guard let self, let collector, self.batch === collector else { return }
             if let urls { self.onReady?(urls) }
@@ -89,6 +98,8 @@ final class DownloadBatch {
     }
     private let folder: URL
     private let prefix: String
+    private let includeLocal: Bool
+    var missing: ((URL) -> Void)?
     private let started = clock_gettime_nsec_np(CLOCK_REALTIME)
     private let delay: TimeInterval
     private let queue = DispatchQueue(label: "local.nook.downloads", qos: .utility)
@@ -102,7 +113,8 @@ final class DownloadBatch {
     private static let ignore: Set<String> = ["tmp", "temp", "opdownload", "aria2", "filepart", "icloud", "swp"]
     var deliver: (([URL]?) -> Void)?
 
-    init(folder: URL, delay: TimeInterval) {
+    init(folder: URL, delay: TimeInterval, includeLocal: Bool = false) {
+        self.includeLocal = includeLocal
         self.folder = folder
         // FSEvents reports the physical path, including /private for /var aliases.
         if let physical = realpath(folder.path, nil) {
@@ -125,13 +137,25 @@ final class DownloadBatch {
         }
     }
 
-    func event(path: String, flags: FSEventStreamEventFlags, fileID: UInt64? = nil) {
+    func event(path: String, flags: FSEventStreamEventFlags, fileID: UInt64?, touched: inout Set<Substring>) {
         guard path.hasPrefix(prefix) else { return }
         let name = path.dropFirst(prefix.count)
-        guard !name.isEmpty, name.first != ".", !name.contains("/"), !name.hasSuffix("~") else { return }
+        guard !name.isEmpty, name.first != ".", !name.hasSuffix("~"), !name.hasPrefix("~$") else { return }
+        if let slash = name.firstIndex(of: "/") {
+            // Writes inside a newly unpacked directory extend its settling time.
+            // Never import its individual children or enumerate existing folders.
+            guard includeLocal, touched.count < 128, touched.insert(name[..<slash]).inserted else { return }
+            let root = folder.appendingPathComponent(String(name[..<slash]), isDirectory: false)
+            queue.async { [weak self] in
+                guard let self, self.pending[root] != nil else { return }
+                self.schedule(root, at: ProcessInfo.processInfo.systemUptime + self.delay)
+            }
+            return
+        }
         let url = folder.appendingPathComponent(String(name), isDirectory: false)
         let ext = url.pathExtension.lowercased()
         guard !Self.ignore.contains(ext) else { return }
+        if includeLocal && ["bak", "backup", "swo", "lock", "writing", "incomplete"].contains(ext) { return }
         let created = flags & UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRenamed) != 0
         let updated = flags & UInt32(kFSEventStreamEventFlagItemXattrMod | kFSEventStreamEventFlagItemModified) != 0
         queue.async { [weak self] in
@@ -150,6 +174,7 @@ final class DownloadBatch {
                 if !created && flags & UInt32(kFSEventStreamEventFlagItemRemoved) == 0 { return }
                 self.schedule(target, at: now + self.delay)
             } else if created || self.pending[url] != nil ||
+                        (self.includeLocal && flags & UInt32(kFSEventStreamEventFlagItemRemoved) != 0) ||
                         (updated && (self.recent[url].map { now-$0 < 60 } == true || self.newFile(url))) {
                 // Edge may publish quarantine / source metadata or fill an
                 // empty placeholder after the initial stability checks expire.
@@ -195,31 +220,41 @@ final class DownloadBatch {
                 if errno == EACCES || errno == EPERM {
                     DispatchQueue.main.async { [weak self] in self?.deliver?(nil) }
                     return
+                } else if includeLocal && errno == ENOENT {
+                    DispatchQueue.main.async { [weak self] in self?.missing?(url) }
                 }
                 continue
             }
-            guard info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 else { continue }
+            let directory = info.st_mode & S_IFMT == S_IFDIR
+            guard (includeLocal && directory) || (info.st_mode & S_IFMT == S_IFREG && info.st_size > 0) else { continue }
             // SinceNow can still include buffered events from just before startup.
             let changed = UInt64(max(0, info.st_ctimespec.tv_sec)) * 1_000_000_000 + UInt64(info.st_ctimespec.tv_nsec)
             guard changed >= started else { continue }
             let stamp = Stamp(inode: info.st_ino, birth: info.st_birthtimespec.tv_sec,
                               nanos: info.st_birthtimespec.tv_nsec, size: info.st_size,
                               modified: info.st_mtimespec.tv_sec, fraction: info.st_mtimespec.tv_nsec)
-            guard !delivered.contains(stamp) else { continue }
+            guard !delivered.contains(where: { previous in
+                if !includeLocal { return previous == stamp }
+                return previous.inode == stamp.inode && previous.birth == stamp.birth && previous.nanos == stamp.nanos
+            }) else { continue }
             if Self.temporary.contains(where: { FileManager.default.fileExists(atPath: url.appendingPathExtension($0).path) }) {
                 continue // The final rename or removal of the sidecar will wake us.
             }
             let fromPartial = partial[url].map { now-$0 < 60 } == true ||
                               partialIDs[info.st_ino].map { now-$0 < 60 } == true
-            let tagged = ["com.apple.metadata:kMDItemWhereFroms", "com.apple.metadata:kMDItemDownloadedDate",
+            let birth = UInt64(max(0, stamp.birth)) * 1_000_000_000 + UInt64(stamp.nanos)
+            // Created flags can include events buffered before the watch began.
+            // A later edit must not import that pre-existing local file.
+            let local = includeLocal && birth >= started
+            let tagged = !local && !fromPartial && !directory && ["com.apple.metadata:kMDItemWhereFroms", "com.apple.metadata:kMDItemDownloadedDate",
                           "com.apple.quarantine"].contains { (key: String) in getxattr(url.path, key, nil, 0, 0, XATTR_NOFOLLOW) > 0 }
-            if candidate.last == stamp && (fromPartial || tagged) {
+            if candidate.last == stamp && (local || fromPartial || tagged) {
                 partial.removeValue(forKey: url)
                 partialIDs.removeValue(forKey: info.st_ino)
                 recent.removeValue(forKey: url)
                 if delivered.count >= 128 { delivered.removeFirst() }
                 delivered.append(stamp)
-                ready.append(url)
+                ready.append(directory ? URL(fileURLWithPath: url.path, isDirectory: true) : url)
             } else if candidate.attempts < 3 {
                 candidate.attempts += 1
                 candidate.last = stamp
@@ -249,7 +284,8 @@ struct DeferredDownloads {
         defer { files.removeAll() }
         return files.filter { file in
             var info = stat()
-            return lstat(file.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+            guard lstat(file.path, &info) == 0 else { return false }
+            return info.st_mode & S_IFMT == (file.hasDirectoryPath ? S_IFDIR : S_IFREG)
         }
     }
 }

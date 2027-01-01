@@ -5,6 +5,15 @@ struct NookTests {
     static func main() throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        testMenuClearance()
+        testPolish()
+        testHoverQuit()
+        testMediaKeyAccess()
+        testHealth()
+        try testIncoming()
+        try testAmbientMotion()
+        try testNoticeMotion()
+        try testInteractionPolish()
         try testSearch()
         try testOptionsAndLeave()
         try testPersonalization()

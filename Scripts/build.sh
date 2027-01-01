@@ -1,18 +1,36 @@
 #!/bin/bash
 # No flags: stable local identity for day-to-day use.
-# --adhoc: independent preview for CI and packaging, no Keychain access.
+# --adhoc: standalone preview for CI or a checkout without a local build.
+# --adhoc --stage DIR: build into a fresh, package-owned directory.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-output="$PWD/Nook.app"
 keychain=""
-if [[ $# == 1 && $1 == --adhoc ]]; then
-    [[ ! -L build ]] || { echo "Refusing a symlinked build directory" >&2; exit 1; }
-    mkdir -p build
-    output="$PWD/build/Nook.app"
+scratch="$PWD"
+if [[ $# == 1 && $1 == --adhoc ]] || [[ $# == 3 && $1 == --adhoc && $2 == --stage ]]; then
+    if [[ $# == 3 ]]; then
+        # Never replace an existing bundle when packaging.
+        [[ -d "$3" && ! -L "$3" ]] || exit 1
+        scratch=$(cd "$3" && pwd -P)
+        mkdir "$scratch/public"
+        output="$scratch/public/Nook.app"
+    else
+        [[ ! -L build ]] || { echo "Refusing a symlinked build directory" >&2; exit 1; }
+        if [[ -e Nook.app || -L Nook.app ]]; then
+            echo "已有本机版 Nook.app。如需打包请运行 Scripts/package.sh。" >&2
+            exit 1
+        fi
+        mkdir -p build
+        output="$PWD/build/Nook.app"
+    fi
     bundle=$(plutil -extract CFBundleIdentifier raw Resources/Info.plist)
     identity="-"
     signing=(--sign -)
 elif [[ $# == 0 ]]; then
+    output="$PWD/Nook.app"
+    if [[ ! -e "$output" && ( -e build/Nook.app || -L build/Nook.app ) ]]; then
+        echo "已有试用版 build/Nook.app。请先将它移出项目，再构建本机版。" >&2
+        exit 1
+    fi
     bundle=$(Scripts/bundle-id.sh)
     identity="Nook Local Signing ($bundle)"
     keychain="$HOME/Library/Keychains/login.keychain-db"
@@ -25,7 +43,7 @@ else
     echo "Usage: $0 [--adhoc]" >&2
     exit 2
 fi
-work=$(mktemp -d "$PWD/.nook-build.XXXXXX")
+work=$(mktemp -d "$scratch/.nook-build.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 app="$work/Nook.app"
 mkdir -p "$app/Contents/"{MacOS,Resources} "$work/Nook.iconset"
@@ -38,7 +56,7 @@ xcrun swiftc -target "$target" -swift-version 5 -parse-as-library -O Scripts/Tra
 xcrun swiftc -target "$target" -swift-version 5 -O Scripts/Recognize.swift -o "$app/Contents/Helpers/NookOCR"
 /usr/bin/codesign --force --timestamp=none "${signing[@]}" "$app/Contents/Helpers/NookOCR"
 xcrun swiftc -target "$target" -swift-version 5 -O -whole-module-optimization Sources/*.swift -o "$app/Contents/MacOS/Nook"
-xcrun swiftc Scripts/Icon.swift Sources/Style.swift -o "$work/Icon"
+xcrun swiftc Scripts/Icon.swift Sources/Palette.swift -o "$work/Icon"
 "$work/Icon" "$work/Nook.iconset"
 iconutil --convert icns "$work/Nook.iconset" --output "$app/Contents/Resources/Nook.icns"
 Scripts/build-media.sh "$app/Contents/Frameworks" "$identity" "$keychain"

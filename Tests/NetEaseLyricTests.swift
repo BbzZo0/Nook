@@ -86,6 +86,7 @@ extension NookTests {
         precondition(scrub.minY > view.lyric.frame.maxY && !island.canSwipe(at: .init(x: scrub.midX, y: scrub.midY)))
         play("Demo", at: 1.3)
         precondition(label.stringValue == "示例乙" && calls.titles == ["Delayed", "Demo"])
+        precondition(view.lyric.toolTip == nil && label.toolTip == nil && !label.allowsExpansionToolTips)
         view.lyricButton.performClick(nil)
         precondition(view.lyric.isHidden && !store.lyrics.enabled && view.frame.height == h)
         view.lyricButton.performClick(nil)

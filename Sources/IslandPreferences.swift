@@ -15,14 +15,15 @@ enum ToolbarItem: String, Codable, CaseIterable {
 }
 
 enum NoticeKind: String, Codable, CaseIterable {
-    case focus, meeting, headset, image, download
+    case focus, meeting, headset, image, download, system
     var title: String {
         switch self {
         case .focus: return "专注与休息"
         case .meeting: return "日程与会议"
         case .headset: return "蓝牙耳机"
         case .image: return "截图预览"
-        case .download: return "下载完成"
+        case .download: return "下载与新文件"
+        case .system: return "系统异常"
         }
     }
     var symbol: String {
@@ -32,6 +33,7 @@ enum NoticeKind: String, Codable, CaseIterable {
         case .headset: return "headphones"
         case .image: return "photo"
         case .download: return "arrow.down.circle"
+        case .system: return "waveform.path.ecg"
         }
     }
 }
@@ -43,10 +45,39 @@ extension IslandNotice {
         case .agenda: return .meeting
         case .screenshot: return .image
         case .download: return .download
+        case .system: return .system
         case .shareIssue: return nil
         }
     }
 }
+
+// Codex has a persistent unread indicator, independent of banner priority.
+enum NoticeEvent: Equatable {
+    case banner(NoticeKind), codex
+    static let all = NoticeKind.allCases.map(Self.banner) + [.codex]
+    var key: String {
+        switch self { case .banner(let kind): return kind.rawValue; case .codex: return "codex" }
+    }
+    var title: String {
+        switch self { case .banner(let kind): return kind.title; case .codex: return "Codex 完成" }
+    }
+    var symbol: String {
+        switch self { case .banner(let kind): return kind.symbol; case .codex: return "terminal" }
+    }
+    var signature: String {
+        switch self {
+        case .banner(.focus): return "光晕"
+        case .banner(.meeting): return "翻页"
+        case .banner(.headset): return "描边"
+        case .banner(.image): return "显影"
+        case .banner(.download): return "落入"
+        case .banner(.system): return "呼吸"
+        case .codex: return "日出"
+        }
+    }
+}
+
+enum NoticeEffect: Int, Codable { case still, fade, signature }
 
 struct IslandPreferences: Codable, Equatable {
     static let changed = Notification.Name("NookIslandPreferences")
@@ -56,9 +87,24 @@ struct IslandPreferences: Codable, Equatable {
     var corners = 1
     var tint = 2
     var speed = 1
+    // Optional so previous preferences decode without resetting other choices.
+    var ambientMotion: Bool?
+    var menuClearance: Bool?
+    var avoidsMenuBar: Bool { menuClearance != false }
+    var breathes: Bool { tint > 0 && ambientMotion != false }
     var order = ToolbarItem.allCases
     var hidden = Set<ToolbarItem>()
     var priorities: [NoticeKind:Int] = [:]
+    var noticeEffects: [String:NoticeEffect]?
+    func effect(for event: NoticeEvent) -> NoticeEffect { noticeEffects?[event.key] ?? .signature }
+    func effect(for category: NoticeKind?) -> NoticeEffect {
+        category.map { effect(for: .banner($0)) } ?? .fade
+    }
+    mutating func setEffect(_ effect: NoticeEffect, for event: NoticeEvent) {
+        var values = noticeEffects ?? [:]
+        values[event.key] = effect == .signature ? nil : effect
+        noticeEffects = values.isEmpty ? nil : values
+    }
     var visible: [ToolbarItem] { order.filter { !hidden.contains($0) } }
     // Keep the same side margins around the hardware cutout at every width.
     var compactSide: CGFloat { [38, 44, 56][compact] }

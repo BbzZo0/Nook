@@ -1,15 +1,6 @@
 import AppKit
 import QuartzCore
 
-extension NSColor {
-    static func ink(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
-        NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
-                blue: CGFloat(hex & 255) / 255, alpha: alpha)
-    }
-    static let mainInk = ink(0xF5F5F5)
-    static let quietInk = ink(0xFFFFFF, 0.62)
-}
-
 // Only app-owned, read-only system glyphs. No artwork, files or clipboard data.
 private struct Glyph: Hashable {
     let name: String
@@ -100,6 +91,17 @@ class ActionButton: NSButton {
         addTrackingArea(area)
         tracker = area
     }
+    override func viewDidHide() {
+        super.viewDidHide()
+        if hovered { hovered = false }
+        layer?.removeAnimation(forKey: "transition")
+        layer?.removeAnimation(forKey: "press")
+    }
+    override func mouseDown(with event: NSEvent) {
+        IslandMotion.press(self, down: true)
+        defer { IslandMotion.press(self, down: false) }
+        super.mouseDown(with: event)
+    }
     override func mouseEntered(with event: NSEvent) { hovered = true }
     override func mouseExited(with event: NSEvent) { hovered = false }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
@@ -114,7 +116,7 @@ class ActionButton: NSButton {
         let fade = CATransition()
         fade.type = .fade
         fade.duration = 0.13
-        layer?.add(fade, forKey: "content")
+        layer?.add(fade, forKey: "transition")
     }
 
     // Keep the symbol on its own centerline, independent of the count or
@@ -141,8 +143,7 @@ class ActionButton: NSButton {
             NSBezierPath(roundedRect: r, xRadius: r.height/2, yRadius: r.height/2).fill()
         }
         let opacity = isHighlighted ? 0.68 : (hovered ? 1 : iconOpacity)
-        let r = isHighlighted ? iconFrame.insetBy(dx: 0.8, dy: 0.8) : iconFrame
-        drawIcon(in: r, opacity: opacity)
+        drawIcon(in: iconFrame, opacity: opacity)
         countText?.draw(at: countFrame.origin)
     }
 

@@ -52,8 +52,6 @@ private enum Remote {
 
 // The media-key fallback is based on Island/Services/Media/SystemMediaProvider (MIT).
 enum SystemKeys {
-    private static var askedForAccess = false
-
     static func events(_ key: Transport) -> [CGEvent] {
         [0xA00, 0xB00].compactMap { state in
             let flags = NSEvent.ModifierFlags(rawValue: UInt(state))
@@ -63,13 +61,7 @@ enum SystemKeys {
         }
     }
 
-    static func send(_ key: Transport) -> Bool {
-        // Recheck Settings on each user gesture, but never repeat a dismissed prompt.
-        if !CGPreflightPostEventAccess() {
-            guard !askedForAccess else { return false }
-            askedForAccess = true
-            guard CGRequestPostEventAccess() else { return false }
-        }
+    fileprivate static func post(_ key: Transport) -> Bool {
         let pair = events(key)
         guard pair.count == 2 else { return false }
         pair.forEach { $0.post(tap: .cghidEventTap) }
@@ -81,6 +73,7 @@ final class Media: NSObject {
     static let didChange = Notification.Name("NookMediaChange")
     static let timeChanged = Notification.Name("NookPlaybackTime")
     static let keyMode = "preferMediaKeys"
+    var keyAccess: MediaKeyAccess?
     private let worker = DispatchQueue(label: "local.nook.media", qos: .userInitiated)
     private var queued: DispatchWorkItem?
     // The player can report paused or unknown between two playing tracks.
@@ -367,20 +360,40 @@ final class Media: NSObject {
         }
     }
 
-    func send(_ action: Transport, failed: @escaping () -> Void) {
+    func selectMediaKeys(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: Self.keyMode)
+        if enabled { _ = keyAccess?.authorize() }
+        else { keyAccess?.cancel() }
+    }
+
+    private func sendKey(_ action: Transport, failed: () -> Void) {
+        guard keyAccess?.authorize() == true else { return }
+        guard SystemKeys.post(action) else { failed(); return }
         noteTransport(action)
-        let useKeys = UserDefaults.standard.bool(forKey: Self.keyMode)
+        scheduleRefresh()
+    }
+
+    func send(_ action: Transport, failed: @escaping () -> Void) {
+        if UserDefaults.standard.bool(forKey: Self.keyMode) {
+            sendKey(action, failed: failed)
+            return
+        }
+        noteTransport(action)
         worker.async { [weak self] in
-            let sent = !useKeys && Remote.send?(action.rawValue, nil) == true
+            let sent = Remote.send?(action.rawValue, nil) == true
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                if !sent && !SystemKeys.send(action) { failed(); return }
-                guard self.feed?.active != true else { return }
-                self.queued?.cancel()
-                let job = DispatchWorkItem { [weak self] in self?.refresh() }
-                self.queued = job
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: job)
+                if !sent { self.sendKey(action, failed: failed) }
+                else { self.scheduleRefresh() }
             }
         }
+    }
+
+    private func scheduleRefresh() {
+        guard feed?.active != true else { return }
+        queued?.cancel()
+        let job = DispatchWorkItem { [weak self] in self?.refresh() }
+        queued = job
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: job)
     }
 }

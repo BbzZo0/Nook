@@ -10,6 +10,8 @@ final class Scrubber: Canvas {
     let inset: CGFloat = 5
     private var tracker: NSTrackingArea?
     private var hovered = false
+    private var emphasized = false
+    var timing = 1.0
     private var clock = PlaybackTime()
     private var revision: UInt = 0
     private(set) var preview: TimeInterval?
@@ -34,6 +36,10 @@ final class Scrubber: Canvas {
         fill.startPoint = .init(x: 0, y: 0.5)
         fill.endPoint = .init(x: 1, y: 0.5)
         fill.masksToBounds = true
+        handle.bounds = .init(x: 0, y: 0, width: 10, height: 10)
+        handle.cornerRadius = 5
+        handle.opacity = 0
+        handle.transform = CATransform3DMakeScale(0.48, 0.48, 1)
         handle.backgroundColor = NSColor.ink(0xFAFAFA).cgColor
         handle.shadowColor = NSColor.black.cgColor
         handle.shadowOpacity = 0.38
@@ -56,52 +62,84 @@ final class Scrubber: Canvas {
             window?.invalidateCursorRects(for: self)
             setAccessibilityElement(value.seekable)
         }
-        if active { render() }
+        if active && !isScrubbing { render() }
     }
 
-    private func render() {
+    private func render(hoverOnly: Bool = false, interactive: Bool = false) {
+        let wide = active && (hovered || isScrubbing) && clock.seekable
+        if hoverOnly && wide == emphasized { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        fill.removeAnimation(forKey: "elapsed")
+        if !hoverOnly { fill.removeAnimation(forKey: "elapsed") }
         handle.removeAnimation(forKey: "elapsed")
-        guard active else { return }
+        if !active || !clock.seekable {
+            rail.removeAnimation(forKey: "emphasis")
+            fill.removeAnimation(forKey: "emphasis")
+            handle.removeAnimation(forKey: "emphasis")
+        }
 
-        let wide = (hovered || isScrubbing) && clock.seekable
         let thickness: CGFloat = clock.available ? (wide ? 4 : 2) : 1
-        let width = bounds.width - 2 * inset
-        let y = floor(bounds.midY - thickness/2)
-        rail.frame = .init(x: inset, y: y, width: width, height: thickness)
+        let width = max(0, bounds.width - 2 * inset)
+        let position = preview ?? clock.position()
+        let start = clock.available ? width * (position / clock.duration) : 0
+        let advancing = active && clock.available && !isScrubbing && clock.rate > 0 && position < clock.duration
+        // While playing the animation's model width is the end of the song.
+        // Freeze at the actual playhead before folding instead of flashing 100%.
+        let end = advancing ? width : start
+        emphasize(wide, thickness: thickness, interactive: interactive)
+
+        rail.bounds = .init(x: 0, y: 0, width: width, height: thickness)
+        rail.position = .init(x: bounds.midX, y: bounds.midY)
         rail.cornerRadius = thickness/2
         rail.backgroundColor = NSColor.ink(0xFFFFFF, clock.available ? (wide ? 0.24 : 0.15) : 0.075).cgColor
         fill.isHidden = !clock.available
-        handle.isHidden = !wide
-        guard clock.available else { return }
-
-        let position = preview ?? clock.position()
-        let start = width * (position / clock.duration)
-        let advancing = !isScrubbing && clock.rate > 0 && position < clock.duration
-        let end = advancing ? width : start
         fill.bounds = CGRect(x: 0, y: 0, width: end, height: thickness)
         fill.position = .init(x: inset, y: bounds.midY)
         fill.cornerRadius = thickness/2
         fill.opacity = wide ? 1 : 0.84
-        let size: CGFloat = isScrubbing ? 10 : 8
-        handle.bounds = CGRect(x: 0, y: 0, width: size, height: size)
-        handle.position = .init(x: inset + end, y: bounds.midY)
-        handle.cornerRadius = size/2
-
+        handle.position = .init(x: inset + (wide ? end : start), y: bounds.midY)
         guard advancing else { return }
         func animate(_ target: CALayer, key: String, offset: CGFloat) {
-            let motion = CABasicAnimation(keyPath: key)
-            motion.fromValue = start + offset
-            motion.toValue = end + offset
+            let motion = IslandMotion.change(key, from: start + offset, to: end + offset)
             motion.duration = (clock.duration - position) / clock.rate
             motion.timingFunction = CAMediaTimingFunction(name: .linear)
             target.add(motion, forKey: "elapsed")
         }
-        animate(fill, key: "bounds.size.width", offset: 0)
+        if !hoverOnly { animate(fill, key: "bounds.size.width", offset: 0) }
         if wide { animate(handle, key: "position.x", offset: inset) }
+    }
+
+    private func emphasize(_ wide: Bool, thickness: CGFloat, interactive: Bool) {
+        let scale: CGFloat = wide ? (isScrubbing ? 1 : 0.8) : 0.48
+        guard wide != emphasized || scale != handle.transform.m11 else { return }
+        let animate = interactive && active && window?.isVisible == true &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        for line in [rail, fill] {
+            let source = animate ? line.presentation() ?? line : line
+            let height = source.bounds.height * source.transform.m22
+            line.removeAnimation(forKey: "emphasis")
+            if animate && height > 0 && abs(height - thickness) > 0.01 {
+                let expand = IslandMotion.change("transform.scale.y", from: height / thickness, to: 1)
+                expand.duration = 0.14 * timing
+                expand.timingFunction = IslandPreferences.pageCurve
+                line.add(expand, forKey: "emphasis")
+            }
+        }
+        let prior = animate ? handle.presentation() ?? handle : handle
+        let oldScale = prior.transform.m11
+        let oldOpacity = prior.opacity
+        handle.removeAnimation(forKey: "emphasis")
+        handle.transform = CATransform3DMakeScale(scale, scale, 1)
+        handle.opacity = wide ? 1 : 0
+        if animate {
+            let ease = IslandMotion.group([
+                IslandMotion.change("transform.scale", from: oldScale, to: scale),
+                IslandMotion.change("opacity", from: oldOpacity, to: handle.opacity)
+            ], duration: (wide ? 0.16 : 0.12) * timing)
+            handle.add(ease, forKey: "emphasis")
+        }
+        emphasized = wide
     }
 
     override func updateTrackingAreas() {
@@ -115,8 +153,8 @@ final class Scrubber: Canvas {
     override func resetCursorRects() {
         if clock.seekable { addCursorRect(bounds, cursor: .pointingHand) }
     }
-    override func mouseEntered(with event: NSEvent) { hovered = true; render() }
-    override func mouseExited(with event: NSEvent) { hovered = false; render() }
+    override func mouseEntered(with event: NSEvent) { hovered = true; render(hoverOnly: true, interactive: true) }
+    override func mouseExited(with event: NSEvent) { hovered = false; render(hoverOnly: true, interactive: true) }
     override func mouseDown(with event: NSEvent) {
         guard active, clock.seekable, !event.modifierFlags.contains(.control) else { super.mouseDown(with: event); return }
         fineDrag = false
@@ -131,7 +169,7 @@ final class Scrubber: Canvas {
         // Commit before restoring the live lyric, avoiding a flash of the previous line.
         if let target { onSeek?(target, revision) }
         onPreview?(nil)
-        render()
+        render(interactive: true)
     }
 
     private func move(to event: NSEvent) {
@@ -153,7 +191,7 @@ final class Scrubber: Canvas {
         guard preview != seconds else { return }
         preview = seconds
         onPreview?(Self.format(seconds) + "  /  " + Self.format(clock.duration))
-        render()
+        render(interactive: true)
     }
 
     private func cancelScrub() {

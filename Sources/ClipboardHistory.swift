@@ -137,6 +137,7 @@ final class ClipboardHistory: NSObject {
     static let maxBytes = 12 * 1024 * 1024
     private struct History {
         let limit: Int
+        var revision: UInt = 0
         var clips = [Clip]()
         var bytes = 0
         var clearedAt: Int?
@@ -146,6 +147,7 @@ final class ClipboardHistory: NSObject {
                 if duplicate == 0 && clips[0].fromContinuity == clip.fromContinuity { return false }
                 bytes -= clips.remove(at: duplicate).cost
             }
+            revision &+= 1
             clips.insert(clip, at: 0)
             bytes += clip.cost
             while clips.count > ClipboardHistory.maxCount || bytes > limit {
@@ -156,18 +158,22 @@ final class ClipboardHistory: NSObject {
 
         mutating func remove(_ id: UUID) -> Bool {
             guard let index = clips.firstIndex(where: { $0.id == id }) else { return false }
+            revision &+= 1
             bytes -= clips.remove(at: index).cost
             return true
         }
 
         mutating func clear(at change: Int?) {
             clearedAt = change
+            revision &+= 1
             clips.removeAll()
             bytes = 0
         }
     }
     private var text = History(limit: 2 * 1024 * 1024)
     private var images = History(limit: maxBytes - 2 * 1024 * 1024)
+    var textRevision: UInt { text.revision }
+    var imageRevision: UInt { images.revision }
     var items: [Clip] { text.clips }
     var screenshots: [Clip] { images.clips }
     var bytes: Int { text.bytes + images.bytes }

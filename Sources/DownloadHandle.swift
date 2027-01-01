@@ -30,7 +30,9 @@ final class DownloadHandle: Canvas, NSDraggingSource {
         pressed = nil
         urls = files
         isHidden = files.isEmpty
-        let hint = isHidden ? nil : files.prefix(4).map(\.lastPathComponent).joined(separator: "\n") + "\n拖出使用，点击加入暂存"
+        let parked = island?.store.files.contains { $0.automatic && files.contains($0.url) } == true
+        let hint = isHidden ? nil : files.prefix(4).map(\.lastPathComponent).joined(separator: "\n") +
+            (parked ? "\n拖出使用，点击转为手动暂存" : "\n拖出使用，点击加入暂存")
         toolTip = hint
         setAccessibilityLabel(hint)
         setAccessibilityElement(!isHidden)
@@ -95,7 +97,10 @@ final class DownloadHandle: Canvas, NSDraggingSource {
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         island?.draggingOut = false
-        if !operation.intersection([.copy,.link,.generic]).isEmpty { island?.hideDownload() }
+        if !operation.intersection([.copy,.link,.generic]).isEmpty {
+            island?.store.transferredAutomatic(urls)
+            island?.hideDownload()
+        }
         island?.checkLeave()
     }
 }

@@ -57,7 +57,8 @@ final class RowsTable: NSTableView {
 final class RowButton: NSControl {
     var image: NSImage? { didSet { needsDisplay = true } }
     var onPress: (() -> Void)?
-    private var down = false { didSet { needsDisplay = true } }
+    private var hovered = false { didSet { if hovered != oldValue { needsDisplay = true } } }
+    private var down = false { didSet { if down != oldValue { needsDisplay = true } } }
 
     init(_ hint: String, _ name: String, _ size: CGFloat, _ color: NSColor = .mainInk) {
         super.init(frame: .zero)
@@ -69,19 +70,42 @@ final class RowButton: NSControl {
     required init?(coder: NSCoder) { fatalError() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard !trackingAreas.contains(where: { $0.owner === self }) else { return }
+        addTrackingArea(.init(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeAlways],
+                              owner: self, userInfo: nil))
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func viewDidHide() {
+        super.viewDidHide()
+        hovered = false
+        down = false
+        layer?.removeAnimation(forKey: "press")
+    }
     func resetAction() {
         down = false
+        layer?.removeAnimation(forKey: "press")
         onPress = nil
     }
-    override func mouseDown(with event: NSEvent) { down = true }
+    override func mouseDown(with event: NSEvent) {
+        down = true
+        IslandMotion.press(self, down: true)
+    }
     override func mouseUp(with event: NSEvent) {
         let activate = down && bounds.contains(convert(event.locationInWindow, from: nil))
+        if down { IslandMotion.press(self, down: false) }
         down = false
         if activate { onPress?() }
     }
     override func accessibilityPerformPress() -> Bool { onPress?(); return true }
     override func draw(_ dirtyRect: NSRect) {
         guard let image else { return }
+        if hovered || down {
+            NSColor.ink(0xffffff, down ? 0.14 : 0.075).setFill()
+            NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).fill()
+        }
         let rect = CGRect(x: round(bounds.midX-image.size.width/2), y: round(bounds.midY-image.size.height/2),
                           width: image.size.width, height: image.size.height)
         image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: down ? 0.5 : 1,
@@ -219,8 +243,18 @@ final class ListRow: NSTableCellView {
         CATransaction.commit()
     }
 
-    func configure(task: Todo, owner: Dashboard) {
+    // Rebinding an attached row must also cancel any unfinished press
+    // on the previous item, before the new action is installed.
+    private func prepareActions() {
         clearTaskMotion()
+        toggle.resetAction()
+        start.resetAction()
+        stop.resetAction()
+        remove.resetAction()
+    }
+
+    func configure(task: Todo, owner: Dashboard) {
+        prepareActions()
         icon.isHidden = true
         icon.image = nil
         toggle.isHidden = false
@@ -259,16 +293,14 @@ final class ListRow: NSTableCellView {
     }
 
     func configure(item: ShelfItem, owner: Dashboard) {
-        clearTaskMotion()
+        prepareActions()
         focused = false
         start.isHidden = true
         stop.isHidden = true
-        start.onPress = nil
-        stop.onPress = nil
         icon.isHidden = false
         toggle.isHidden = true
-        toggle.onPress = nil
-        icon.image = symbol(item.url.hasDirectoryPath ? "folder" : "doc", 15, .quietInk, .regular)
+        let iconName = item.url.hasDirectoryPath ? "folder" : "doc"
+        icon.image = symbol(item.automatic ? "tray.and.arrow.down" : iconName, 15, .quietInk, .regular)
         titleText = .init(string: item.name, attributes: [
             .paragraphStyle: Self.fileStyle,
             .font: NSFont.systemFont(ofSize: 13, weight: .regular), .foregroundColor: NSColor.mainInk])
@@ -276,15 +308,26 @@ final class ListRow: NSTableCellView {
         remove.onPress = { [weak owner] in owner?.store.removeFile(id) }
         remove.toolTip = "移出暂存，保留原文件"
         remove.setAccessibilityLabel(remove.toolTip)
-        toolTip = item.url.path + "  ·  空格预览，双击在访达中显示"
+        toolTip = item.url.path + (item.automatic ? "  ·  自动暂存，右键可转为手动暂存" : "  ·  空格预览，双击在访达中显示")
         needsLayout = true
     }
 }
 
 final class EmptyView: Canvas {
+    var timing = 1.0
+    private var glow: CAGradientLayer?
+    private var overShelf = false
     var dropping = false {
         didSet {
-            if !dropping { targetingAirDrop = false; targetingTools = false; suggestion = nil }
+            if !dropping && oldValue {
+                layer?.removeAnimation(forKey: "transition")
+                glow?.removeFromSuperlayer()
+                glow = nil
+                overShelf = false
+                targetingAirDrop = false
+                targetingTools = false
+                suggestion = nil
+            }
             if oldValue != dropping { needsDisplay = true }
         }
     }
@@ -302,12 +345,64 @@ final class EmptyView: Canvas {
         return CGRect(x: bounds.maxX - width, y: 0, width: width, height: bounds.height).insetBy(dx: 1, dy: 1)
     }
 
+    var shelfRect: CGRect {
+        let x = suggestion == nil ? 1 : toolsRect.maxX + 7
+        let end = suggestion == .link ? bounds.width - 1 : airDropRect.minX - 7
+        return CGRect(x: x, y: 1, width: end - x, height: bounds.height - 2)
+    }
+
+    // Expand just the reflection. The drag destinations never move.
+    private func reflectDrop(_ active: Bool, animated: Bool) {
+        guard let layer, active || glow != nil else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let light = glow ?? CAGradientLayer()
+        if glow == nil {
+            light.cornerRadius = 13
+            light.borderWidth = 0.6
+            light.borderColor = NSColor.ink(0xffffff, 0.38).cgColor
+            light.colors = [0.19, 0.025, 0.085].map { NSColor.ink(0xffffff, $0).cgColor }
+            light.endPoint = CGPoint(x: 0.92, y: 1)
+            light.opacity = 0
+            layer.addSublayer(light)
+            glow = light
+        }
+        let visible = light.presentation()
+        let scale = visible?.transform.m11 ?? (active ? 0.955 : 1)
+        let opacity = visible?.opacity ?? light.opacity
+        light.removeAnimation(forKey: "magnet")
+        light.frame = shelfRect.insetBy(dx: -1, dy: -1)
+        light.opacity = active ? 1 : 0
+        if animated {
+            let effect = IslandMotion.group([
+                IslandMotion.change("transform.scale", from: scale, to: active ? 1 : 0.965),
+                IslandMotion.change("opacity", from: opacity, to: light.opacity)
+            ], duration: (active ? 0.2 : 0.12) * timing)
+            light.add(effect, forKey: "magnet")
+        }
+        CATransaction.commit()
+    }
+
     @discardableResult
     func highlight(at windowPoint: NSPoint) -> Bool {
         let point = convert(windowPoint, from: nil)
         let share = dropping && !isHiddenOrHasHiddenAncestor && airDropRect.contains(point)
         let tools = dropping && !isHiddenOrHasHiddenAncestor && toolsRect.contains(point)
-        if share != targetingAirDrop || tools != targetingTools {
+        let shelf = dropping && !isHiddenOrHasHiddenAncestor && shelfRect.contains(point)
+        if share != targetingAirDrop || tools != targetingTools || shelf != overShelf {
+            // Only blend the drawn destinations, never the file list or drag target.
+            let animate = window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if shelf != overShelf {
+                overShelf = shelf
+                reflectDrop(shelf, animated: animate)
+            }
+            if animate {
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.12 * timing
+                fade.timingFunction = IslandPreferences.pageCurve
+                layer?.add(fade, forKey: "transition")
+            }
             targetingTools = tools
             targetingAirDrop = share
             needsDisplay = true
@@ -333,14 +428,11 @@ final class EmptyView: Canvas {
 
     override func draw(_ dirtyRect: NSRect) {
         if dropping {
-            let x = suggestion == nil ? 1 : toolsRect.maxX + 7
-            let end = suggestion == .link ? bounds.width - 1 : airDropRect.minX - 7
-            let shelf = CGRect(x: x, y: 1, width: end - x, height: bounds.height - 2)
             if let suggestion {
                 destination(suggestion.label, icon: symbol(suggestion.icon, 15, .white), rect: toolsRect, active: targetingTools)
             }
             destination(suggestion == .link ? "稍后阅读" : "松开暂存", icon: symbol("tray.and.arrow.down", 16, .white),
-                        rect: shelf, active: !targetingAirDrop && !targetingTools)
+                        rect: shelfRect, active: !targetingAirDrop && !targetingTools)
             if suggestion != .link {
                 destination("隔空投送", icon: AirDrop.glyph, rect: airDropRect, active: targetingAirDrop)
             }
@@ -413,7 +505,7 @@ extension Dashboard: NSTableViewDelegate, NSTableViewDataSource {
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        switch page {
+        switch listPage {
         case .todos: return store.tasks.count
         case .agenda: return store.agenda.entries.count
         case .devices: return store.bluetooth.devices.count
@@ -465,7 +557,7 @@ extension Dashboard: NSTableViewDelegate, NSTableViewDataSource {
             return view
         }
         let view = tableView.makeView(withIdentifier: .init("row"), owner: self) as? ListRow ?? ListRow()
-        if page == .todos {
+        if listPage == .todos {
             guard store.tasks.indices.contains(row) else { return nil }
             view.configure(task: displayedTask(at: row), owner: self)
         } else {

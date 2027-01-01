@@ -84,6 +84,12 @@ extension Dashboard {
             let rows = selected.contains(row) ? selected : IndexSet(integer: row)
             let items = rows.compactMap { store.files.indices.contains($0) ? store.files[$0] : nil }
             let count = items.count
+            if items.contains(where: \.automatic) {
+                menu.addItem(ShelfAction("转为手动暂存", icon: "tray.and.arrow.down") { [weak self] in
+                    guard let self, items.allSatisfy(self.store.files.contains) else { return }
+                    self.store.park(items.map(\.url), reveal: false)
+                })
+            }
             menu.addItem(sharingItem { [weak self] in
                 guard let self else { return }
                 guard items.allSatisfy(self.store.files.contains) else {

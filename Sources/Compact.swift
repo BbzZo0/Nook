@@ -261,6 +261,7 @@ final class LevelsView: Canvas {
 final class Capsule: Canvas {
     let cover = ArtworkView()
     let completion = CompletionMark(frame: .zero, compact: true)
+    var completionEffect: NoticeEffect = .signature
     let levels = LevelsView()
     var side: CGFloat = 44 {
         didSet {
@@ -290,10 +291,19 @@ final class Capsule: Canvas {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    var retraction: CGFloat = 0 {
+        didSet {
+            guard retraction != oldValue else { return }
+            needsLayout = true
+            if status == .idle { needsDisplay = true }
+        }
+    }
+
     override func layout() {
         super.layout()
         let size = max(0, min(22, bounds.height - 8))
-        let slot = CGRect(x: round((side - size)/2), y: (bounds.height-size)/2, width: size, height: size)
+        let slot = CGRect(x: round((side - size)/2 + retraction * side * 0.36),
+                          y: (bounds.height-size)/2, width: size, height: size)
         cover.frame = slot
         let right = slot.offsetBy(dx: bounds.width - 2 * slot.midX, dy: 0)
         levels.frame = right
@@ -319,7 +329,8 @@ final class Capsule: Canvas {
             if next != .idle, alphaValue > 0, window?.occlusionState.contains(.visible) == true,
                !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 if next == .complete {
-                    completion.showSunrise(afterOrbit: previous == .activity(.working), timing: cover.timing)
+                    completion.showSunrise(afterOrbit: previous == .activity(.working), timing: cover.timing,
+                                           effect: completionEffect)
                 } else {
                     let fade = IslandMotion.change("opacity", from: 0.25, to: 1)
                     fade.duration = 0.18 * cover.timing
@@ -429,8 +440,18 @@ final class CompletionMark: Canvas {
         layer?.removeAnimation(forKey: "status")
     }
 
-    func showSunrise(afterOrbit: Bool, timing: Double) {
-        guard compact, count > 0, visible, !bounds.isEmpty, let layer, let parent = superview?.layer else { return }
+    func showSunrise(afterOrbit: Bool, timing: Double, effect: NoticeEffect = .signature) {
+        cancelArrival()
+        guard effect != .still, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              count > 0, visible, !isHiddenOrHasHiddenAncestor, !bounds.isEmpty,
+              let layer, let parent = superview?.layer else { return }
+        if effect == .fade {
+            let fade = IslandMotion.change("opacity", from: 0, to: 1)
+            fade.duration = 0.32 * timing
+            fade.timingFunction = IslandPreferences.pageCurve
+            layer.add(fade, forKey: "status")
+            return
+        }
         let delay = afterOrbit ? 0.125 * timing : 0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -468,7 +489,7 @@ final class CompletionMark: Canvas {
         let rise = IslandMotion.group([
             IslandMotion.change("transform", from: start, to: CATransform3DIdentity),
             IslandMotion.change("opacity", from: 0, to: 1)
-        ], duration: 0.34 * timing)
+        ], duration: 0.52 * timing, curve: IslandPreferences.openingCurve)
         rise.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay
         rise.fillMode = .backwards
         layer.add(rise, forKey: "status")
